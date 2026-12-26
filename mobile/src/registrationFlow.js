@@ -24,6 +24,10 @@ function validateStored(value,development){
  const record={phase,id:value.id,sessionToken:value.sessionToken,server,...(accessToken?{accessToken}:{})};
  if(phase==='PENDING'){
   if(!validRequest(value.request)||!validTime(value.observedAt))throw Error();
+  if(value.freshUntilMs!==undefined){
+   if(!Number.isSafeInteger(value.freshUntilMs)||value.freshUntilMs<=0)throw Error();
+   record.freshUntilMs=value.freshUntilMs;
+  }
   record.request=Object.freeze({...value.request});record.observedAt=value.observedAt;
  }else{
   if(!legacy&&!validTime(value.expiresAt))throw Error();
@@ -56,7 +60,7 @@ function createRegistrationFlow({secureStore,crypto,fetchImpl,development=false,
   const active={phase:'ACTIVE',id:record.id,sessionToken:record.sessionToken,server:record.server,accessToken,expiresAt:value.expiresAt};
   await save(active);return value;
  }
- function replaySelection(saved){return {train:{lineId:'2',trainId:saved.request.trainId,direction:saved.request.direction,express:false,observedAt:saved.observedAt},previousStation:saved.request.previousStation,destinationStation:saved.request.destinationStation};}
+ function replaySelection(saved){return {train:{lineId:'2',trainId:saved.request.trainId,direction:saved.request.direction,express:false,observedAt:saved.observedAt,freshUntilMs:saved.freshUntilMs},previousStation:saved.request.previousStation,destinationStation:saved.request.destinationStation};}
  return {
   getState,
   restore:()=>exclusive(async()=>{
@@ -80,13 +84,14 @@ function createRegistrationFlow({secureStore,crypto,fetchImpl,development=false,
     }catch(_){throw new Error('안전한 등록 ID와 세션 비밀을 만들지 못했습니다. 다시 시도하세요.');}
     const request=Object.freeze({lineId:'2',trainId:train.trainId,direction:train.direction,previousStation:previousStation.trim(),destinationStation:destinationStation.trim(),fcmToken,mode:'TEST'});
     const pending={phase:'PENDING',id,sessionToken,server:validateServerUrl(connection.server,development),accessToken:validateAccessToken(connection.accessToken),request,observedAt:train.observedAt};
+    if(train.freshUntilMs!==undefined)pending.freshUntilMs=train.freshUntilMs;
     await save(pending);return {id,sessionToken};
    });
    await activate(out.created,out.created.accessToken);return out;
   }),
   retry:connection=>exclusive(async()=>{
    const saved=current();if(saved.phase!=='PENDING')throw new Error('PENDING 등록 대기 정보만 같은 요청으로 재시도할 수 있습니다.');
-   if(observationStatus(saved.observedAt,now())!=='fresh')throw new Error('원래 열차 관측이 60초를 넘었거나 오래되었습니다. 등록 결과를 조회하거나 종료해 주세요.');
+   if(observationStatus(saved.observedAt,now(),true,saved.freshUntilMs)!=='fresh')throw new Error('원래 열차 관측이 60초를 넘었거나 오래되었습니다. 등록 결과를 조회하거나 종료해 주세요.');
    const value=await startMonitor(saved.server,{...replaySelection(saved),id:saved.id,sessionToken:saved.sessionToken,fcmToken:saved.request.fcmToken,accessToken:sessionAccessToken(saved,connection,development)},development,fetchImpl,now());
    return activate(value,value.accessToken);
   }),

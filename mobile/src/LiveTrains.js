@@ -1,9 +1,9 @@
 import React, {useEffect, useRef, useState} from 'react';
-import {ActivityIndicator, StyleSheet, Text, TextInput, TouchableOpacity, View} from 'react-native';
+import {ActivityIndicator, AppState, StyleSheet, Text, TextInput, TouchableOpacity, View} from 'react-native';
 import * as SecureStore from 'expo-secure-store';
 import {fetch as expoFetch} from 'expo/fetch';
 import MonitorPanel from './MonitorPanel';
-const {fetchTrains, observationStatus, filterTrains}=require('./liveApi');
+const {fetchTrains, trainStatus, nextObservationExpiry, filterTrains}=require('./liveApi');
 const {createConnectionStore}=require('./connectionStore');
 const connectionStore=createConnectionStore(SecureStore,__DEV__);
 const directionLabels={INNER:'내선',OUTER:'외선'};
@@ -26,9 +26,16 @@ export default function LiveTrains() {
       }catch(e){if(reading&&alive.current&&revision.current===initialRevision)setError(e?.message||'저장된 연결 정보를 읽지 못했습니다.');}
       finally{if(reading&&alive.current){storageLock.current=false;setConnectionLoading(false);}}
     })();
-    const timer=setInterval(()=>setClock(Date.now()),15000);
-    return ()=>{reading=false;alive.current=false;clearInterval(timer);sequence.current++};
+    const resume=AppState.addEventListener('change',state=>{if(state==='active')setClock(Date.now());});
+    return ()=>{reading=false;alive.current=false;resume.remove();sequence.current++};
   },[]);
+  useEffect(()=>{
+    if(!result)return;
+    const expiry=nextObservationExpiry(result.trains,clock);
+    if(!Number.isFinite(expiry))return;
+    const timer=setTimeout(()=>setClock(Date.now()),Math.max(1,expiry-Date.now()));
+    return ()=>clearTimeout(timer);
+  },[result,clock]);
   function invalidate(){sequence.current++;setLoading(false);setResult(null);setSelected(null);setError('');}
   function changeServer(value){if(storageLock.current)return;revision.current++;invalidate();setServer(value);setAccessToken('');setConnection(null);}
   function changeAccessToken(value){if(storageLock.current)return;revision.current++;invalidate();setAccessToken(value);setConnection(null);}
@@ -61,6 +68,8 @@ export default function LiveTrains() {
     catch(e){if(current===sequence.current)setError(e?.message || '서버 연결을 확인하세요.');}
     finally {if(current===sequence.current)setLoading(false);}
   }
+  const matches=result?filterTrains(result.trains,query):[];
+  const selectedIsFresh=selected && trainStatus(selected,clock)==='fresh';
   return <View>
     <Text style={styles.heading}>4. 열차 정보 조회 (시험 기능)</Text>
     <Text style={styles.help}>서울 2호선의 서버 조회 결과를 확인합니다. 열차 선택은 조회용이며 탑승을 확인하거나 하차 알림과 연결하지 않습니다.</Text>
@@ -81,9 +90,9 @@ export default function LiveTrains() {
       {!!result.warning && <Text style={styles.warning}>{result.warning}</Text>}
       {!result.trains.length && <Text style={styles.help}>조회된 열차가 없습니다.</Text>}
       {result.trains.length>0 && <TextInput accessibilityLabel="열차번호 또는 역 검색" style={styles.input} value={query} onChangeText={setQuery} placeholder="열차번호 또는 역 검색" />}
-      {filterTrains(result.trains,query).length>100 && <Text style={styles.help}>검색 결과 중 처음 100건만 표시합니다. 열차번호 또는 역을 입력해 좁혀 주세요.</Text>}
-      {filterTrains(result.trains,query).slice(0,100).map((train,index)=>{
-        const freshness=observationStatus(train.observedAt,clock);
+      {matches.length>100 && <Text style={styles.help}>검색 결과 중 처음 100건만 표시합니다. 열차번호 또는 역을 입력해 좁혀 주세요.</Text>}
+      {matches.slice(0,100).map((train,index)=>{
+        const freshness=trainStatus(train,clock);
         const stamp=train.observedAt && Number.isFinite(Date.parse(train.observedAt)) ? new Date(train.observedAt).toLocaleString() : '확인 불가';
         const isSelected=selected===train;
         return <TouchableOpacity accessibilityRole="button" accessibilityState={{selected:isSelected}} key={`${train.lineId}-${train.trainId}-${index}`} style={[styles.card,isSelected&&styles.selected]} onPress={()=>setSelected(train)}>
@@ -94,7 +103,8 @@ export default function LiveTrains() {
         </TouchableOpacity>;
       })}
     </View>}
-    <MonitorPanel connection={connection} train={selected} sourceMode={result?.mode} />
+    {selected && !selectedIsFresh && <Text style={styles.warning}>선택한 열차의 최신 정보를 확인할 수 없어 시험 감시를 시작할 수 없습니다. 열차를 다시 조회해 주세요.</Text>}
+    <MonitorPanel connection={connection} train={selectedIsFresh?selected:null} sourceMode={result?.mode} />
   </View>;
 }
 const styles=StyleSheet.create({heading:{fontSize:19,fontWeight:'700',marginTop:24,marginBottom:12,color:'#172b50'},help:{fontSize:12,lineHeight:18,color:'#5a6780',marginVertical:5},input:{backgroundColor:'white',borderColor:'#cbd4e5',borderWidth:1,borderRadius:8,padding:12,marginVertical:8},button:{backgroundColor:'#2854d5',padding:11,borderRadius:8,alignItems:'center'},secondaryButton:{backgroundColor:'#5a6780',marginTop:7},disabled:{opacity:0.4},buttonText:{color:'white',fontWeight:'700'},source:{fontWeight:'700',color:'#273e70',marginTop:12},error:{color:'#a32424',marginTop:8},warning:{color:'#8b5900',lineHeight:19,marginVertical:4},card:{backgroundColor:'white',borderRadius:8,padding:12,marginTop:8,gap:4,borderWidth:1,borderColor:'#e0e5ef'},selected:{borderColor:'#2854d5',borderWidth:2},bold:{fontWeight:'700'},selectedText:{color:'#2854d5',fontWeight:'700'}});
