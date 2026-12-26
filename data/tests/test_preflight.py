@@ -69,6 +69,13 @@ class OfflinePreflightTests(unittest.TestCase):
             ('mobile/app.config.js', 'process.env.GOOGLE_SERVICES_JSON;', 'null;'),
             ('MonitorScheduler.java', 'SeoulTrainProvider.sample(', 'SeoulTrainProvider.configured('),
             ('MonitorService.java', '!"TEST".equals(req.mode())', '!"LIVE".equals(req.mode())'),
+            ('DispatchBudget.java', 'BATCH=10', 'BATCH=100'),
+            ('DispatchBudget.java', 'CAPACITY=2*BATCH', 'CAPACITY=50*BATCH'),
+            ('MonitorScheduler.java', 'public void dispatch(){service.dispatchWaiting();}', 'public void dispatch(){poll();}'),
+            ('MonitorService.java', 'event!=null && !event.valid(now)', 'false'),
+            ('MonitorService.java', 's.delivery="SENDING";persist(s);', 's.delivery="SENDING";'),
+            ('SeoulTrainProvider.java', 'HttpClient.Redirect.NEVER', 'HttpClient.Redirect.ALWAYS'),
+            ('SeoulTrainProvider.java', 'if(!https &&', 'if(false &&'),
             ('ApiRateLimits.java', 'liveUsed>=240', 'liveUsed>=600'),
         ]
         original = preflight.read_public

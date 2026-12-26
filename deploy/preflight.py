@@ -147,11 +147,22 @@ def audit():
                                'if(!sample)reserveLivePage();\n        Page page=parse(transport.get(url)',
                                'today.isBefore(budgetDay) || pagesUsed>=DAILY_LIVE_PAGES',
                                'pageSize=sample?5:1000;', 'if(start>5000)')),
-        'monitor': (includes(monitor, 'sessions=new HashMap<>();', 'MAX_SESSIONS=500,',
+        'monitor': (includes(monitor, 'sessions=new LinkedHashMap<>();', 'MAX_SESSIONS=500,',
                              '!"TEST".equals(req.mode())', '!"SAMPLE".equals(result.mode())')
                     and 'checkedAt.minusSeconds(60)' in provider
                     and includes(scheduler, 'provider=SeoulTrainProvider.sample(mapper);',
                                  'fixedDelayString="${monitor.poll-interval-ms:120000}"')),
+        'dispatch': (
+            includes(java('monitor/DispatchBudget'), 'BATCH=10;', 'CAPACITY=2*BATCH;',
+                     'PERIOD=TimeUnit.SECONDS.toNanos(120)/BATCH;')
+            and includes(scheduler, '@Scheduled(fixedDelay=1000,initialDelay=1000)',
+                         'public void dispatch(){service.dispatchWaiting();}')
+            and includes(monitor, 'MANUAL_TESTS_PER_MINUTE=30;', '!dispatchBudget.reserve()',
+                         'event!=null && !event.valid(now)', 's.delivery="SENDING";persist(s);')),
+        'transport': (
+            includes(provider, 'if(!https && !("http".equalsIgnoreCase(base.getScheme()) && "sample".equals(key)))',
+                     'followRedirects(HttpClient.Redirect.NEVER)')
+            and "protocol!=='https' && !(development && local && protocol==='http')" in source('mobile/src/apiAccess.js')),
         'firebase': (
             includes(java('push/NotificationConfiguration'), '!"true".equalsIgnoreCase(enabled)',
                      'GoogleCredentials.getApplicationDefault()')
@@ -174,6 +185,7 @@ def audit():
             f'서울 날짜 기준 프로세스당 SAMPLE 직접 {direct}회 + 공유 {polls}회 = 최대 {direct + polls}회/일',
             f'LIVE 조회 최대 {direct}회 × 5페이지 = {direct * 5:,}페이지 · 하루 {pages:,}페이지 시도 허용 후 429',
             'TEST 세션 최대 500개 · /tmp 128 MiB · Compose에 CPU와 컨테이너 메모리 한도 없음',
+            '자동 TEST는 한 번에 10건, 초기 최대 20건, 12초마다 1건 충전 · 만료된 관측 재전송 금지',
             'TEST 기본 120초 조회 간격은 60초 유효 관측을 놓칠 수 있음',
         ] if passed else [],
         # This branch implements TEST only. A source check must never approve a release.
@@ -182,6 +194,8 @@ def audit():
             'live': 'LIVE는 조회 전용. 서울 API 실키 HTTPS 연동과 경로·방향·탑승·알림 지연 검증 필요',
             'fcm': '같은 Firebase 프로젝트의 Android 설정과 서버 인증 정보(ADC) 필요. FCM 수락과 기기 표시를 따로 검증',
             'quota': '기본 설정은 단일 프로세스 메모리 사용. 재시작 복구와 여러 인스턴스의 실키별 공유 예산 검증 필요',
+            'coverage': '장시간 조회 간격, 부분 샘플, 전송 대기 및 과부하로 하차 시점을 놓칠 수 있음. 실사용 보장 불가',
+            'device': '승인된 HTTPS 시험 주소와 실물 기기에서 DNS·443·권한·절전·취소·잠금화면·재연결 확인 필요',
             'resources': '상시 가동, 부하별 CPU·메모리와 비용 미검증. /api/health 성공만으로는 알림 가용성 확인 불가',
         },
     }

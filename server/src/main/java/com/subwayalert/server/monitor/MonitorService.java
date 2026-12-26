@@ -12,7 +12,9 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneId;
-import java.util.HashMap;
+import java.util.Comparator;
+import java.util.LinkedHashMap;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
@@ -22,19 +24,34 @@ import java.util.function.LongSupplier;
 import java.util.function.Supplier;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
+import org.springframework.beans.factory.annotation.Value;
 
 /** TEST sessions with optional durable receipts; no live tracking is restored. */
 @Service
 public final class MonitorService {
-  private static final int MAX_SESSIONS=500, MAX_DELIVERIES_PER_POLL=10, MANUAL_TESTS_PER_MINUTE=30;
+  private static final int MAX_SESSIONS=500, MANUAL_TESTS_PER_MINUTE=30;
   private static final Duration SESSION_LIFETIME=Duration.ofHours(2), RETENTION=Duration.ofHours(1);
   private static final ZoneId SEOUL=ZoneId.of("Asia/Seoul");
   private final NotificationGateway gateway;
   private final Clock clock;
   private final int dailyLimit;
   private final MonitorReceiptStore store;
+  private final long intervalMs;
+  private final DispatchBudget dispatchBudget;
+  private final ReentrantLock dispatchLock=new ReentrantLock();
+  private final AtomicLong nextOrder=new AtomicLong();
+  private final AtomicLong nextCheck=new AtomicLong();
+  // One slot per session, never a second copy of a device token. Registration order breaks ties.
+  private record Waiting(long sequence,Instant checked,Instant observed) {
+    boolean valid(Instant now){
+      return !now.isBefore(checked) && !observed.isBefore(now.minusSeconds(60)) &&
+             !observed.isAfter(now.plusSeconds(5));
+    }
+  }
+  private record Job(Session session,Waiting event) { }
+  private record Snapshot(long sequence,List<Session> members) { }
   private volatile boolean storageFailed;
-  private final Map<UUID, Session> sessions=new HashMap<>();
+  private final Map<UUID, Session> sessions=new LinkedHashMap<>();
   private final SecureRandom random=new SecureRandom();
   private final ReentrantLock pollLock=new ReentrantLock();
   private final java.util.ArrayDeque<Instant> manualAttempts=new java.util.ArrayDeque<>();
@@ -52,11 +69,11 @@ public final class MonitorService {
     @Override public String toString(){return "StartRequest[redacted]";}
   }
   public record StartResponse(UUID id,String sessionToken,String status,String mode,Instant expiresAt,
-                              String deliveryStatus,String pollStatus,boolean fcmAvailable) {
+                              String deliveryStatus,String pollStatus,boolean fcmAvailable,SampleCheck sampleCheck) {
     @Override public String toString(){return "StartResponse[id="+id+", sessionToken=redacted, status="+status+"]";}
   }
   public record StatusResponse(UUID id,String status,String mode,Instant expiresAt,
-                               String deliveryStatus,String pollStatus,boolean fcmAvailable) { }
+                               String deliveryStatus,String pollStatus,boolean fcmAvailable,SampleCheck sampleCheck) { }
   public static final class NotFound extends RuntimeException { }
   public static final class Conflict extends RuntimeException { public Conflict(String msg){super(msg);} }
   public static final class CapacityExceeded extends RuntimeException { }
@@ -71,6 +88,12 @@ public final class MonitorService {
     final String previous,destination; final Instant expires; final LiveTrainMatcher matcher;
     String fcmToken; volatile String status; String delivery="NONE",pollStatus="NOT_POLLED";
     Instant lastManualTest; boolean inFlight,retired;
+    volatile Waiting waiting;
+    long sequence;
+    Instant lastChecked,lastObserved,nextEarliest;
+    String observation="NOT_CHECKED",automatic="NONE";
+    SeoulTrainProvider.Train latest;
+    boolean ambiguous;
     private Session(UUID id,byte[] tokenHash,byte[] requestFingerprint,String previous,String destination,
                     Instant expires,String fcmToken,LiveTrainMatcher matcher,String status) {
       this.id=id;this.tokenHash=tokenHash;this.requestFingerprint=requestFingerprint;
@@ -86,7 +109,12 @@ public final class MonitorService {
       Session session=new Session(receipt.id(),HexFormat.of().parseHex(receipt.sessionHash()),
           receipt.fingerprintHash()==null?null:HexFormat.of().parseHex(receipt.fingerprintHash()),
           null,null,receipt.expiresAt(),null,null,receipt.state());
-      session.delivery=receipt.deliveryStatus();return session;
+      session.delivery=receipt.deliveryStatus();
+      // An interrupted send may have been a manual test while the automatic event expired.
+      // Receipts do not identify the sender. Never infer an automatic attempt from UNKNOWN.
+      if("SAMPLE_MATCHED".equals(session.status) && !"UNKNOWN".equals(session.delivery))
+        session.automatic="NONE".equals(session.delivery)?"MISSED":"ATTEMPTED";
+      return session;
     }
     static Session cancelled(UUID id,byte[] tokenHash,Instant now) {
       return new Session(id,tokenHash,null,null,null,now.plus(SESSION_LIFETIME).truncatedTo(java.time.temporal.ChronoUnit.MICROS),null,null,"CANCELLED");
@@ -94,11 +122,20 @@ public final class MonitorService {
   }
 
   @Autowired
+  public MonitorService(NotificationGateway gateway,MonitorReceiptStore store,
+                        @Value("${monitor.poll-interval-ms:120000}") long intervalMs){
+    this(gateway,Clock.systemUTC(),600,store,intervalMs,System::nanoTime);
+  }
   public MonitorService(NotificationGateway gateway,MonitorReceiptStore store){this(gateway,Clock.systemUTC(),600,store);}
   public MonitorService(NotificationGateway gateway){this(gateway,Clock.systemUTC(),600,MonitorReceiptStore.memory());}
   MonitorService(NotificationGateway gateway,Clock clock,int dailyLimit){this(gateway,clock,dailyLimit,MonitorReceiptStore.memory());}
   MonitorService(NotificationGateway gateway,Clock clock,int dailyLimit,MonitorReceiptStore store){
-    if(gateway==null||clock==null||store==null||dailyLimit<1)throw new IllegalArgumentException("Invalid configuration");
+    this(gateway,clock,dailyLimit,store,120_000L,System::nanoTime);
+  }
+  MonitorService(NotificationGateway gateway,Clock clock,int dailyLimit,MonitorReceiptStore store,
+                 long intervalMs,LongSupplier nanos){
+    if(gateway==null||clock==null||store==null||dailyLimit<1||intervalMs<1)throw new IllegalArgumentException("Invalid configuration");
+    this.intervalMs=intervalMs;this.dispatchBudget=new DispatchBudget(nanos);
     this.gateway=gateway;this.clock=clock;this.dailyLimit=dailyLimit;this.store=store;
     try{for(MonitorReceipt receipt:store.restore(clock.instant()))sessions.put(receipt.id(),Session.restored(receipt));}
     catch(MonitorReceiptStore.Unavailable e){storageFailed=true;throw new Unavailable();}
@@ -145,7 +182,7 @@ public final class MonitorService {
       // Older servers chose the UUID themselves and issued 32 random bytes as unpadded base64url.
       // No delayed registration with that capability can create a session on this server.
       if(validUuid(id) && secret!=null && secret.matches("[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]"))
-        return new StatusResponse(id,"CANCELLED","TEST",now,"NONE","NOT_POLLED",fcmAvailable());
+        return new StatusResponse(id,"CANCELLED","TEST",now,"NONE","NOT_POLLED",fcmAvailable(),null);
       validateIdentity(id,secret);
       long retryAfter=creationBudget.getAsLong();
       if(retryAfter>0)throw new CreationRateLimited(retryAfter);
@@ -154,7 +191,7 @@ public final class MonitorService {
     }else if(!authorized(s,secret))throw new NotFound();
     synchronized(s){
       expire(s,now);
-      if(s.status.equals("TRACKING") || s.status.equals("SAMPLE_MATCHED")){s.status="CANCELLED";s.fcmToken=null;persist(s);}
+      if(s.status.equals("TRACKING") || s.status.equals("SAMPLE_MATCHED")){s.status="CANCELLED";s.fcmToken=null;clearWaiting(s);persist(s);}
       return view(s);
     }
   }
@@ -164,7 +201,7 @@ public final class MonitorService {
     synchronized(s){
       Instant now=clock.instant();expire(s,now);
       if(!s.status.equals("TRACKING"))throw new Conflict("Session is not active");
-      if(s.inFlight || (s.lastManualTest!=null && now.isBefore(s.lastManualTest.plusSeconds(30))))throw new Conflict("Try again later");
+      if(s.inFlight || s.waiting!=null || (s.lastManualTest!=null && now.isBefore(s.lastManualTest.plusSeconds(30))))throw new Conflict("Try again later");
       synchronized(manualAttempts){
         while(!manualAttempts.isEmpty()&&!manualAttempts.peekFirst().isAfter(now.minusSeconds(60)))manualAttempts.removeFirst();
         if(manualAttempts.size()>=MANUAL_TESTS_PER_MINUTE)throw new Conflict("Test rate limit reached");
@@ -172,79 +209,167 @@ public final class MonitorService {
       }
       s.lastManualTest=now;target=claimDelivery(s);
     }
-    deliverOutsideLock(s,target);
+    deliverOutsideLock(s,target,null);
+    // Manual and automatic attempts cannot overlap. Revisit only an already observed event.
+    if(s.waiting!=null)dispatchWaiting();
     synchronized(s){return view(s);}
   }
 
   /** Caller holds the store lock. A later registration must not inherit an in-flight poll. */
-  private List<Session> activeSessions(Instant now){
+  private Snapshot activeSessions(Instant now){
     prune(now);
-    return sessions.values().stream().filter(s->s.status.equals("TRACKING")).toList();
+    return new Snapshot(nextCheck.incrementAndGet(),sessions.values().stream().filter(s->s.status.equals("TRACKING")).toList());
   }
-  private void pollIssue(List<Session> snapshot,String issue){
-    for(Session s:snapshot)synchronized(s){
-      expire(s,clock.instant());
-      if(s.status.equals("TRACKING"))s.pollStatus=issue;
+  private boolean beginCheck(Session s,long sequence,Instant now){
+    expire(s,now);
+    if(!s.status.equals("TRACKING") || sequence<=s.sequence)return false;
+    s.sequence=sequence;s.lastChecked=now;s.lastObserved=null;s.nextEarliest=null;
+    return true;
+  }
+  private void pollIssue(Snapshot snapshot,String issue){
+    for(Session s:snapshot.members())synchronized(s){
+      if(!beginCheck(s,snapshot.sequence(),clock.instant()))continue;
+      s.pollStatus=issue;s.observation="NOT_CHECKED";
+      if(s.waiting!=null)missed(s);
     }
   }
   public void process(SeoulTrainProvider.Result result){
     if(storageFailed)return;
     try{ready();}catch(Unavailable e){return;}
-    List<Session> snapshot;
+    Snapshot snapshot;
     synchronized(this){snapshot=activeSessions(clock.instant());}
     process(snapshot,result);
   }
-  /** Each sample event is claimed once; actual network delivery runs outside locks. */
-  private void process(List<Session> snapshot,SeoulTrainProvider.Result result){
+
+  /** One coherent observation per train, including across delayed or out-of-order replies. */
+  private void observe(Session s,SeoulTrainProvider.Train train,Instant now){
+    s.pollStatus="SAMPLE_PARTIAL";
+    if(train==null){
+      s.observation="NOT_FOUND";
+      if(s.waiting!=null)missed(s);
+      return;
+    }
+    Instant observed=train.observedAt();s.lastObserved=observed;
+    boolean future=observed.isAfter(now.plusSeconds(5));
+    boolean older=s.latest!=null && observed.isBefore(s.latest.observedAt());
+    boolean tie=s.latest!=null && observed.equals(s.latest.observedAt());
+    if(tie && !train.equals(s.latest))s.ambiguous=true;
+    if(!older && !tie && !future){s.latest=train;s.ambiguous=false;}
+    if(future || older || s.ambiguous)s.observation="TIME_UNKNOWN";
+    else if(observed.isBefore(now.minusSeconds(60)))s.observation="STALE";
+    else s.observation=train.fresh()?"FRESH":"TIME_UNKNOWN";
+    if(s.waiting!=null){
+      // An identical repeat can never extend the original clock window. A changed or
+      // missing event invalidates the pending departure rather than starting another one.
+      if(!"FRESH".equals(s.observation) || !observed.equals(s.waiting.observed()))missed(s);
+      return;
+    }
+    if("FRESH".equals(s.observation) && s.matcher.consider("SAMPLE",train,now)==LiveTrainMatcher.Decision.SAMPLE_MATCH){
+      s.automatic="WAITING";
+      s.waiting=new Waiting(nextOrder.incrementAndGet(),now,observed);
+    }
+  }
+  private void process(Snapshot snapshot,SeoulTrainProvider.Result result){
     if(result==null || !"SAMPLE".equals(result.mode()) || result.trains()==null){
       pollIssue(snapshot,"SOURCE_BLOCKED");return;
     }
-    int deliveries=0;
-    for(Session s:snapshot){
-      if(deliveries>=MAX_DELIVERIES_PER_POLL)break;
-      String target=null;
-      synchronized(s){
-        // Another delivery can be slow; re-read time before checking each candidate.
-        Instant now=clock.instant();expire(s,now);
-        if(!s.status.equals("TRACKING") || s.inFlight)continue;
-        s.pollStatus="SAMPLE_PARTIAL";
-        for(var train:result.trains()){
-          if(s.matcher.consider("SAMPLE",train,now)==LiveTrainMatcher.Decision.SAMPLE_MATCH){
-            s.status="SAMPLE_MATCHED";target=claimDelivery(s);s.fcmToken=null;break;
-          }
-        }
-      }
-      if(target!=null){deliveries++;deliverOutsideLock(s,target);}
+    for(Session s:snapshot.members())synchronized(s){
+      Instant now=clock.instant();
+      if(!beginCheck(s,snapshot.sequence(),now))continue;
+      var train=result.trains().stream().filter(s.matcher::sameTrain).findFirst().orElse(null);
+      observe(s,train,now);
     }
+    dispatchWaiting();
+  }
+
+  /** The session map bounds the queue at 500. Only one dispatcher can reserve an attempt. */
+  void dispatchWaiting(){
+    if(storageFailed || dispatchLock.isHeldByCurrentThread() || !dispatchLock.tryLock())return;
+    try{
+      List<Job> queue;
+      synchronized(this){
+        queue=sessions.values().stream().map(s->new Job(s,s.waiting)).filter(j->j.event()!=null)
+            .sorted(Comparator.comparingLong(j->j.event().sequence())).toList();
+      }
+      int count=0;
+      for(Job job:queue){
+        Session s=job.session();String target;
+        synchronized(s){
+          if(s.waiting!=job.event() || s.retired || !"TRACKING".equals(s.status))continue;
+          Instant now=clock.instant();expire(s,now);
+          if(s.waiting==null)continue;
+          if(!job.event().valid(now)){missed(s);continue;}
+          if(s.inFlight || count>=DispatchBudget.BATCH || !dispatchBudget.reserve())continue;
+          s.waiting=null;s.latest=null;s.status="SAMPLE_MATCHED";
+          target=claimDelivery(s);s.fcmToken=null;count++;
+        }
+        deliverOutsideLock(s,target,job.event());
+      }
+    }catch(Unavailable unavailable){
+      // Storage failure closes the service. Never fall back to a non-durable send.
+      if(!storageFailed)throw unavailable;
+    }finally{dispatchLock.unlock();}
   }
 
   /** Shares one provider response between all active sessions; limit is process-local per Seoul day. */
   public void poll(Supplier<SeoulTrainProvider.Result> fetch){
-    if(storageFailed || !pollLock.tryLock())return;
+    if(storageFailed || pollLock.isHeldByCurrentThread() || !pollLock.tryLock())return;
     try{
-      List<Session> snapshot;
+      Snapshot snapshot;
       synchronized(this){
         try{ready();}catch(Unavailable e){return;}
         Instant now=clock.instant();
         snapshot=activeSessions(now);
-        if(snapshot.isEmpty())return;
+        if(snapshot.members().isEmpty())return;
         LocalDate today=now.atZone(SEOUL).toLocalDate();
         if(budget.blockedOn(today,dailyLimit))return;
         budget=new PollBudget(today,today.isAfter(budget.day())?1:budget.used()+1);
       }
-      try{process(snapshot,fetch.get());}
-      catch(RuntimeException e){pollIssue(snapshot,"PROVIDER_ERROR");}
+      SeoulTrainProvider.Result result;
+      try{result=fetch.get();}
+      catch(RuntimeException e){pollIssue(snapshot,"PROVIDER_ERROR");return;}
+      process(snapshot,result);
+      Instant earliest=clock.instant().plusMillis(intervalMs);
+      for(Session s:snapshot.members())synchronized(s){
+        if(s.sequence==snapshot.sequence() && s.status.equals("TRACKING") && s.pollStatus.equals("SAMPLE_PARTIAL"))
+          s.nextEarliest=earliest;
+      }
     }finally{pollLock.unlock();}
   }
   /** Caller holds the individual session lock. */
   private String claimDelivery(Session s){ready();s.inFlight=true;s.delivery="SENDING";persist(s);return s.fcmToken;}
-  private void deliverOutsideLock(Session s,String target){
+  private static void clearWaiting(Session s){
+    if(s.waiting!=null){s.waiting=null;s.automatic="NONE";}
+    s.latest=null;
+  }
+  private void missed(Session s){
+    clearWaiting(s);s.status="SAMPLE_MATCHED";s.automatic="MISSED";s.fcmToken=null;
+    if(!s.inFlight)s.delivery="NONE";
+    persist(s);
+  }
+  private void deliverOutsideLock(Session s,String target,Waiting event){
     if(storageFailed)throw new Unavailable();
+    // Both readiness/storage and the provider check can take time. Commit to send only after them.
+    boolean configured=fcmAvailable();
+    synchronized(s){
+      Instant now=clock.instant();
+      if(s.retired || "CANCELLED".equals(s.status) || "EXPIRED".equals(s.status) ||
+          !now.isBefore(s.expires) || (event!=null && !event.valid(now))){
+        s.inFlight=false;s.delivery="NONE";
+        if(event!=null)s.automatic="MISSED";
+        if(!now.isBefore(s.expires) && !"CANCELLED".equals(s.status)){s.status="EXPIRED";s.fcmToken=null;clearWaiting(s);}
+        if(!s.retired)persist(s);
+        return;
+      }
+      ensureNotFailed();
+      if(event!=null)s.automatic="ATTEMPTED";
+    }
     NotificationGateway.Result result;
-    try{result=gateway.available()?gateway.send(target,s.previous,s.destination,"TEST"):NotificationGateway.Result.UNAVAILABLE;}
+    try{result=configured?gateway.send(target,s.previous,s.destination,"TEST"):NotificationGateway.Result.UNAVAILABLE;}
     catch(RuntimeException e){result=NotificationGateway.Result.FAILED;}
     synchronized(s){
       s.delivery=result==null?"FAILED":switch(result){case ACCEPTED->"FCM_ACCEPTED";case UNAVAILABLE->"UNAVAILABLE";case FAILED->"FAILED";};
+      if(event==null && "MISSED".equals(s.automatic))s.delivery="NONE";
       s.inFlight=false;
       // This delivery was claimed before eviction. Its result belongs only to this generation.
       if(!s.retired)persist(s);
@@ -263,7 +388,7 @@ public final class MonitorService {
   }
   private StartResponse startView(Session s,String secret){
     var v=view(s);
-    return new StartResponse(v.id(),secret,v.status(),v.mode(),v.expiresAt(),v.deliveryStatus(),v.pollStatus(),v.fcmAvailable());
+    return new StartResponse(v.id(),secret,v.status(),v.mode(),v.expiresAt(),v.deliveryStatus(),v.pollStatus(),v.fcmAvailable(),v.sampleCheck());
   }
   private static Conflict registrationConflict(){return new Conflict("Registration conflicts with an existing session");}
   private static boolean validUuid(UUID id){return id!=null && id.version()==4 && id.variant()==2;}
@@ -292,15 +417,21 @@ public final class MonitorService {
   private StatusResponse view(Session s){
     ensureNotFailed();
     // The next poll is blocked as soon as the final slot is reserved. Never overwrite terminal history.
-    boolean limited=s.status.equals("TRACKING") && budget.blockedOn(clock.instant().atZone(SEOUL).toLocalDate(),dailyLimit);
-    return new StatusResponse(s.id,s.status,"TEST",s.expires,s.delivery,limited?"DAILY_LIMIT":s.pollStatus,fcmAvailable());
+    Instant now=clock.instant();
+    LocalDate day=now.atZone(SEOUL).toLocalDate();PollBudget reserved=budget;
+    int left=reserved.blockedOn(day,dailyLimit)?0:day.equals(reserved.day())?dailyLimit-reserved.used():dailyLimit;
+    boolean active=s.status.equals("TRACKING");
+    Instant next=active && s.waiting==null && left>0 && s.nextEarliest!=null && s.nextEarliest.isAfter(now) &&
+        s.nextEarliest.isBefore(s.expires) && !now.isBefore(s.lastChecked)?s.nextEarliest:null;
+    var check=new SampleCheck(intervalMs,60_000L,s.lastChecked,s.lastObserved,s.observation,next,left,s.automatic);
+    return new StatusResponse(s.id,s.status,"TEST",s.expires,s.delivery,active && left==0?"DAILY_LIMIT":s.pollStatus,fcmAvailable(),check);
   }
   /** Caller holds the store lock. Outstanding fetches keep object references across clock changes. */
   private void retire(Session s){
     synchronized(s){
       if(s.status.equals("TRACKING"))s.status="EXPIRED";
       s.fcmToken=null;
-      s.retired=true;
+      clearWaiting(s);s.retired=true;
       try{store.delete(s.id);}catch(MonitorReceiptStore.Unavailable e){storageFailed=true;throw new Unavailable();}
     }
   }
@@ -311,7 +442,7 @@ public final class MonitorService {
       retire(s);iterator.remove();
     }}
   }
-  private void expire(Session s,Instant now){if(s.status.equals("TRACKING")&&!now.isBefore(s.expires)){s.status="EXPIRED";s.fcmToken=null;persist(s);}}
+  private void expire(Session s,Instant now){if(s.status.equals("TRACKING")&&!now.isBefore(s.expires)){s.status="EXPIRED";s.fcmToken=null;clearWaiting(s);persist(s);}}
   private void ready(){
     ensureNotFailed();
     try{store.checkAvailable();}catch(MonitorReceiptStore.Unavailable e){storageFailed=true;throw new Unavailable();}

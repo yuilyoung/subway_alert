@@ -11,13 +11,31 @@ function validateSelection(train,previousStation,destinationStation,now=Date.now
   if(!station(previousStation)||!station(destinationStation)||previousStation.trim()===destinationStation.trim()) throw new Error('서로 다른 이전역과 도착역을 입력해 주세요.');
 }
 function validateFcmToken(fcmToken){if(!clean(fcmToken,4096))throw new Error('Android FCM 등록 토큰이 없습니다. Firebase 설정을 확인하세요.');}
+// This is an optional server snapshot. Never let malformed diagnostics prevent
+// recovery or cancellation, and never pass through arbitrary response fields.
+function readSampleCheck(value){
+ if(!value||typeof value!=='object'||Array.isArray(value))return null;
+ const {intervalMs,freshnessMs,lastCheckedAt,lastObservedAt,observation,nextCheckNotBefore,remaining,automatic}=value;
+ const knownAutomatic=['NONE','WAITING','MISSED','ATTEMPTED'].includes(automatic);
+ if(![intervalMs,freshnessMs].every(ms=>Number.isSafeInteger(ms)&&ms>0) ||
+    !Number.isInteger(remaining)||remaining<0||remaining>600 ||
+    !['NOT_CHECKED','NOT_FOUND','FRESH','STALE','TIME_UNKNOWN'].includes(observation) ||
+    ![lastCheckedAt,lastObservedAt,nextCheckNotBefore].every(time=>time===null||validTime(time)) ||
+    (['FRESH','STALE'].includes(observation)&&(!lastCheckedAt||!lastObservedAt))){
+  // Even a partial response can tell us a manual test would overlap a send.
+  return automatic==='WAITING'?{automatic}:null;
+ }
+ return {intervalMs,freshnessMs,lastCheckedAt,lastObservedAt,observation,nextCheckNotBefore,remaining,
+  ...(knownAutomatic?{automatic}:{})};
+}
 // POST, including a replay, can describe an existing session. Keep missing
 // fields unknown for older servers and never copy registration secrets to the UI.
-function monitorView({status,mode,expiresAt,deliveryStatus,pollStatus,fcmAvailable}){
+function monitorView({status,mode,expiresAt,deliveryStatus,pollStatus,fcmAvailable,sampleCheck}){
  if((deliveryStatus!=null&&!['NONE','SENDING','UNKNOWN','FCM_ACCEPTED','UNAVAILABLE','FAILED'].includes(deliveryStatus)) ||
     (pollStatus!=null&&!['NOT_POLLED','SAMPLE_PARTIAL','SOURCE_BLOCKED','PROVIDER_ERROR','DAILY_LIMIT'].includes(pollStatus)) ||
     (fcmAvailable!=null&&typeof fcmAvailable!=='boolean'))throw new Error('서버 응답 형식이 올바르지 않습니다. 등록 결과를 조회하거나 종료해 주세요.');
- return {status,mode,expiresAt,deliveryStatus,pollStatus,...(fcmAvailable==null?{}:{fcmAvailable})};
+ const check=readSampleCheck(sampleCheck);
+ return {status,mode,expiresAt,deliveryStatus,pollStatus,...(fcmAvailable==null?{}:{fcmAvailable}),...(check?{sampleCheck:check}:{})};
 }
 function monitorAvailability(view,now=Date.now()){
  const deadline=Date.parse(view?.expiresAt);
@@ -25,8 +43,15 @@ function monitorAvailability(view,now=Date.now()){
  const fcmBlocked=view?.fcmAvailable===false || (view?.fcmAvailable==null&&view?.deliveryStatus==='UNAVAILABLE');
  const pollBlocked=['SOURCE_BLOCKED','PROVIDER_ERROR','DAILY_LIMIT'].includes(view?.pollStatus);
  // Manual tests do not poll Seoul. They still need a live, sendable session.
- const canTest=view?.status==='TRACKING' && now<deadline && !fcmBlocked && view.deliveryStatus!=='SENDING';
- return {elapsed,fcmBlocked,pollBlocked,canTest};
+ const active=view?.status==='TRACKING' && now<deadline;
+ const check=view?.sampleCheck;
+ const canTest=active && !fcmBlocked && view.deliveryStatus!=='SENDING' && check?.automatic!=='WAITING';
+ // Only show a lower bound supplied by the server. The phone cannot predict
+ // when the next poll will actually run, even if this bound has passed.
+ const next=Date.parse(check?.nextCheckNotBefore);
+ const earliestCheck=active && check?.automatic!=='WAITING' && view.pollStatus==='SAMPLE_PARTIAL' && check?.remaining>0 &&
+  next>=Date.parse(check.lastCheckedAt)+check.intervalMs && next<deadline ? check.nextCheckNotBefore : null;
+ return {elapsed,fcmBlocked,pollBlocked,canTest,earliestCheck};
 }
 async function startMonitor(server,{id,sessionToken,train,previousStation,destinationStation,fcmToken,accessToken},development=false,fetchImpl,now=Date.now()){
  const base=validateServerUrl(server,development);validateSelection(train,previousStation,destinationStation,now);

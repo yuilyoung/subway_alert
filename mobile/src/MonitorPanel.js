@@ -15,6 +15,35 @@ const polling={
  PROVIDER_ERROR:'열차 API 조회 실패 · 상태를 다시 확인하세요.',
  DAILY_LIMIT:'중지 · 오늘의 조회 한도를 소진했습니다. 서울 자정 이후에도 등록이 유효해야 다시 조회할 수 있습니다.'
 };
+const observations={
+ NOT_CHECKED:'아직 선택 열차를 확인하지 못했습니다.',
+ NOT_FOUND:'확인 당시 공개 샘플에 선택 열차가 없었습니다.',
+ FRESH:'확인 당시 선택 열차의 관측 정보가 유효했습니다.',
+ STALE:'확인 당시 관측 유효시간이 지났습니다.',
+ TIME_UNKNOWN:'확인 당시 열차의 관측 시각을 신뢰할 수 없었습니다.'
+};
+const automaticLabels={
+ WAITING:'서버 응답 당시 자동 시험 알림 대기 중 · 유효시간이 지나면 전송되지 않을 수 있습니다. 상태를 새로고침하세요.',
+ MISSED:'자동 시험 알림 미발송 · 유효시간이 지났거나 관측을 확인할 수 없습니다. 자동 재전송하지 않습니다.',
+ ATTEMPTED:'자동 시험 알림 처리 · 아래 전송 결과를 확인하세요.'
+};
+// Fixed KST (UTC+09:00), independent of the device timezone.
+const seoulTime=value=>new Date(Date.parse(value)+9*3600000).toISOString().slice(5,19).replace('T',' ');
+function CheckTiming({check}){
+ return <Text style={styles.warning}>{!check&&'기본 '}조회 후 최소 대기 {(check?.intervalMs??120000)/1000}초 · 관측 유효시간 {(check?.freshnessMs??60000)/1000}초. 샘플 누락이나 조회 지연으로 이전역 출발을 놓칠 수 있습니다.</Text>;
+}
+function SampleCheck({check,earliestCheck}){
+ return <>
+  {check.observation&&<>
+   <CheckTiming check={check}/>
+   <Text style={['NOT_CHECKED','FRESH'].includes(check.observation)?styles.help:styles.warning}>{observations[check.observation]}</Text>
+   {check.lastCheckedAt&&<Text style={styles.help}>마지막 조회 {seoulTime(check.lastCheckedAt)}{check.lastObservedAt&&check.observation!=='TIME_UNKNOWN'?' · 열차 관측 '+seoulTime(check.lastObservedAt):''} (서울)</Text>}
+   <Text style={check.remaining===0?styles.warning:styles.help}>공유 조회 {check.remaining}회 남음 · 서버 응답 당시, 서울 일일 한도 기준</Text>
+   {earliestCheck&&<Text style={styles.help}>최소 대기 종료 {seoulTime(earliestCheck)} (서울) · 실제 조회 시각 미확정</Text>}
+  </>}
+  {!!automaticLabels[check.automatic]&&<Text style={styles.warning}>{automaticLabels[check.automatic]}</Text>}
+ </>;
+}
 async function deviceToken(){
  if(Platform.OS!=='android')throw new Error('Android 기기에서만 FCM 시험을 지원합니다.');
  await Notifications.setNotificationChannelAsync('subway-alerts',{name:'시험 알림',importance:Notifications.AndroidImportance.HIGH,vibrationPattern:[0,500,250,500],lockscreenVisibility:Notifications.AndroidNotificationVisibility.PRIVATE});
@@ -43,7 +72,7 @@ export default function MonitorPanel({connection,train,sourceMode}){
  connectionRef.current=connection;
  const expiresAt=session && (view?.expiresAt||session.expiresAt);
  const [clock,setClock]=useState(Date.now);
- const {elapsed,pollBlocked,fcmBlocked,canTest}=monitorAvailability(view||{expiresAt},clock);
+ const {elapsed,pollBlocked,fcmBlocked,canTest,earliestCheck}=monitorAvailability(view||{expiresAt},clock);
  useEffect(()=>{
   const deadline=Date.parse(expiresAt);
   if(!Number.isFinite(deadline))return;
@@ -114,6 +143,7 @@ export default function MonitorPanel({connection,train,sourceMode}){
  return <View style={styles.panel}>
   <Text style={styles.heading}>5. FCM 시험 알림</Text>
   <Text style={styles.warning}>시험 전용 · 샘플 정보로 동작합니다. 실제 하차 알림과 다르며 서울시 전체 열차를 추적하지 않습니다. 종료 직전에 전송된 시험 알림은 종료 후 도착할 수 있습니다.</Text>
+  {!session&&<CheckTiming/>}
   <Text style={styles.help}>Firebase 설정을 포함한 앱과 FCM 서버 설정이 필요합니다. 등록 후 자동 조회와 알림 전송 가능 여부를 따로 확인하세요. 이전역과 도착역은 사용자 입력이며 실제 경로가 검증되지 않습니다.</Text>
   {!session&&<>{!connection&&<Text style={styles.help}>서버 주소와 API 키를 먼저 저장한 뒤 공개 샘플 열차를 선택해 주세요.</Text>}<TextInput accessibilityLabel="시험 이전역" style={styles.input} value={previous} onChangeText={setPrevious} placeholder="목적지 이전역 입력"/><TextInput accessibilityLabel="시험 도착역" style={styles.input} value={destination} onChangeText={setDestination} placeholder="목적지 입력"/><Button title="선택 열차로 시험 감시 시작" disabled={!ready||busy||storageBlocked||!connection||!train||sourceMode!=='SAMPLE'} onPress={confirmRegister}/></>}
   {storageBlocked&&<><Text style={styles.warning}>저장된 감시 정보를 읽지 못해 새 등록을 차단했습니다. 저장된 정보를 복원하기 전에는 다른 감시를 시작할 수 없습니다.</Text><Button title="저장된 감시 다시 읽기" disabled={busy} onPress={()=>run(async()=>{const restored=await flow.restore();if(restored)setTokenChanged(true);})}/></>}
@@ -124,6 +154,8 @@ export default function MonitorPanel({connection,train,sourceMode}){
     <Text style={pollBlocked?styles.warning:styles.help}>자동 조회: {polling[view.pollStatus]||'미확인'}</Text>
     <Text style={fcmBlocked?styles.warning:styles.help}>FCM: {fcmBlocked?'전송 불가 · 서버 설정을 확인한 뒤 상태를 새로고침하세요.':view.fcmAvailable===true?'서버 설정 확인 · 기기 수신 미확인':'서버 설정 미확인'}</Text>
    </>}
+   {!elapsed&&['TRACKING','SAMPLE_MATCHED'].includes(view?.status)&&view.sampleCheck&&
+    <SampleCheck check={view.sampleCheck} earliestCheck={earliestCheck}/>}
    <Text style={styles.help}>전송 결과: {delivery[view?.deliveryStatus]||'미확인'}</Text>
    <Text style={styles.help}>새 시험 감시는 서버 주소·API 키·세션 토큰을 함께 안전하게 저장합니다. 서버 주소를 바꿔도 등록한 서버로만 조회·종료합니다. API 키가 없는 이전 세션이나 키를 교체한 세션은 같은 서버의 API 키를 저장해 주세요.</Text>
    <Text style={styles.warning}>API 키가 회수되었거나 조회·종료에 실패하면 등록한 서버의 연결 주소와 API 키를 확인하세요. 종료 확인 전까지 저장된 감시 정보는 유지됩니다. 세션은 최대 2시간 후 만료됩니다.</Text>

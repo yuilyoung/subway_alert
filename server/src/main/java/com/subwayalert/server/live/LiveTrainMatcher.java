@@ -39,14 +39,18 @@ public final class LiveTrainMatcher {
     this.timezoneVerified = timezoneVerified;
   }
 
+  /** Preserve train number spelling across lookups, including leading zeroes. */
+  public boolean sameTrain(SeoulTrainProvider.Train train) {
+    return train!=null && lineId.equals(train.lineId()) && trainId.equals(train.trainId());
+  }
+
   /** Match once, distinguishing sample data from live so a caller can never conflate them. */
   public synchronized Decision consider(String mode, SeoulTrainProvider.Train train, Instant now) {
     if (consumed || !dataMode.equals(mode) || ("LIVE".equals(mode) && (!routeVerified || !timezoneVerified)) || train == null || now == null
         || train.observedAt() == null || now.isBefore(sessionStart) || !train.fresh() || train.express()) return Decision.IGNORE;
     Instant observed = train.observedAt();
     if (observed.isBefore(sessionStart) || observed.isBefore(now.minusSeconds(60))
-        || observed.isAfter(now.plusSeconds(5)) || !lineId.equals(train.lineId())
-        || !trainId.equals(train.trainId()) || !direction.equals(train.direction())
+        || observed.isAfter(now.plusSeconds(5)) || !sameTrain(train) || !direction.equals(train.direction())
         || !previousStation.equals(train.station()) || !"DEPARTED".equals(train.state())) return Decision.IGNORE;
     consumed = true;
     return "SAMPLE".equals(dataMode) ? Decision.SAMPLE_MATCH : Decision.LIVE_MATCH;
