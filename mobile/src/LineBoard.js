@@ -1,0 +1,274 @@
+import React,{useEffect,useMemo,useState} from 'react';
+import {StyleSheet,Text,TextInput,TouchableOpacity,View,useColorScheme} from 'react-native';
+const {LINE_STATIONS,STATION_LINE_SOURCE,lineObservations}=require('./lineObservations');
+const {getStationFacts}=require('./stationFacts');
+const {fareGuide}=require('./fareGuide');
+const {seoulStamp,windowOf,shiftStation,describe,identity}=require('./boardState');
+
+const palette={
+ light:{paper:'#FFFFFF',ink:'#102E2B',sub:'#475F5D',accent:'#00664D',edge:'#C5D9D4',tint:'#E3F6ED',soft:'#F1F6F4',warning:'#854513',rail:'#00825C'},
+ dark:{paper:'#122B29',ink:'#F0FCF6',sub:'#BAD3CD',accent:'#8AF1BF',edge:'#46645F',tint:'#1C473B',soft:'#1A3835',warning:'#FFCB89',rail:'#5AD99C'}
+};
+const routeNames={MAIN:'본선',SEONGSU:'성수지선',SINJEONG:'신정지선'};
+const noTrains=[];
+const firstId=LINE_STATIONS.find(s=>s.name==='선릉')?.id||LINE_STATIONS[0]?.id;
+function Action({c,onPress,children,active=false,disabled=false,label}){
+ return <TouchableOpacity accessibilityRole="button" accessibilityLabel={label||children}
+  accessibilityState={{selected:active,disabled}} disabled={disabled} onPress={onPress}
+  style={[b.action,{backgroundColor:active?c.accent:c.soft}]}>
+   <Text style={[b.actionText,{color:active?c.paper:c.ink}]}>{children}</Text>
+ </TouchableOpacity>;
+}
+function Label({c,children,strong=false,warn=false}){
+ return <Text style={[strong?b.heading:b.small,{color:warn?c.warning:strong?c.ink:c.sub}]}>{children}</Text>;
+}
+
+// A static, hand-built train. The rails show the line, never an inferred journey.
+function LittleTrain(){
+ return <View accessible={false} importantForAccessibility="no-hide-descendants" accessibilityElementsHidden style={b.cab}>
+  <View style={b.roof}/><View style={b.shell}>
+   <View style={b.sign}><View style={b.led}/><View style={b.led}/><View style={b.led}/></View>
+   <View style={b.glass}>
+    <View style={b.eye}/><View style={b.smile}/><View style={b.eye}/>
+   </View>
+   <View style={b.bumper}><View style={b.lamp}/><View style={b.plate}/><View style={b.lamp}/></View>
+  </View>
+  <View style={b.wheels}><View style={b.wheel}/><View style={b.wheel}/></View>
+ </View>;
+}
+function TrainMarker({muted}){
+ return <View accessible={false} importantForAccessibility="no-hide-descendants" accessibilityElementsHidden
+   style={[b.marker,{backgroundColor:muted?'#D6E0DD':'#BDFBD4'}]}>
+  <View style={b.miniScreen}><View style={b.pupil}/><View style={b.pupil}/></View>
+  <View style={b.miniStripe}/>
+ </View>;
+}
+function Sources({c,rows}){
+ return rows.filter(Boolean).map((source,i)=><View style={b.block} key={i}>
+  <Label c={c}>{source.title} · 자료 기준 {source.asOf||'미확인'} · 확인 {source.checkedAt||'미확인'}</Label>
+  <Text selectable style={[b.small,{color:c.accent}]}>{source.url}</Text>
+ </View>);
+}
+function StationPanel({station,c,onClose}){
+ const [tab,setTab]=useState('facility');
+ const [kind,setKind]=useState('reentry');
+ const [minutes,setMinutes]=useState('');
+ const [showSources,setShowSources]=useState(false);
+ const facts=getStationFacts(station);
+ const validMinutes=/^[0-9]{0,3}$/.test(minutes);
+ const guide=fareGuide({kind,stationId:station.id,route:station.route,line:'2호선',elapsedMinutes:!validMinutes||minutes===''?undefined:Number(minutes)});
+ return <View style={[b.details,{backgroundColor:c.tint}]}>
+  <View style={b.wrap}>
+   <Text accessibilityRole="header" style={[b.heading,{color:c.ink,flexGrow:1}]}>{station.name}역 안내</Text>
+   <Action c={c} onPress={onClose} label="역 상세 닫기">닫기</Action>
+  </View>
+  <Label c={c}>{facts?.operator||'운영기관 미확인'} · 2호선 {routeNames[station.route]} · 노선도 번호 {station.id}</Label>
+  <Label c={c}>{facts?.stationCode?'시설 자료 역 코드 '+facts.stationCode:facts?'시설 자료에 외부역 코드 없음':'시설 자료 미확인'}</Label>
+  <View style={b.wrap}>
+   <Action c={c} active={tab==='facility'} onPress={()=>setTab('facility')}>시설·환승</Action>
+   <Action c={c} active={tab==='fare'} onPress={()=>setTab('fare')}>요금 안내</Action>
+  </View>
+  {tab==='facility'?<>
+   <Label c={c} strong>화장실</Label>
+   {facts?.restrooms?.length?facts.restrooms.map((r,i)=><View key={i} style={[b.entry,{backgroundColor:c.paper}]}>
+    <Label c={c} strong>{r.gate||'개찰구 안팎 미확인'}</Label>
+    <Label c={c}>{r.location||'세부 위치 미확인'}</Label>
+    <Label c={c}>화장실 인근 출구 · {r.nearestExit||'미확인'}</Label>
+   </View>):<Label c={c}>위치와 개찰구 안팎을 확인하지 못했습니다.</Label>}
+   <Label c={c}>개찰구 방향과 전체 출구 위치는 미확인입니다.</Label>
+   <Label c={c} strong>갈아타기</Label>
+   <Label c={c}>{station.transfers.length?'노선도상 연결 · '+station.transfers.join(' · '):'확인된 연결 노선 없음'}</Label>
+   {facts?.fastTransfers?.length?facts.fastTransfers.map((r,i)=>
+    <Label key={i} c={c}>{r.direction} → {r.toLine} · {r.position}</Label>):
+    <Label c={c}>빠른 환승 칸·문과 통로 방향 미확인</Label>}
+   <Label c={c}>운행 시간과 통로 개방 여부는 역 안내를 확인하세요.</Label>
+   <Action c={c} onPress={()=>setShowSources(!showSources)}>{showSources?'출처 접기':'자료 출처·확인일'}</Action>
+   {showSources&&<Sources c={c} rows={[STATION_LINE_SOURCE,...(facts?.sources||[])]}/>}
+  </>:<>
+   <View style={b.wrap}>
+    <Action c={c} active={kind==='reentry'} onPress={()=>setKind('reentry')}>같은 역 재승차</Action>
+    <Action c={c} active={kind==='transfer'} onPress={()=>setKind('transfer')}>버스 환승</Action>
+   </View>
+   <Label c={c} strong>{guide.title}</Label>
+   <TextInput accessibilityLabel="하차 태그 후 경과 시간, 분" keyboardType="number-pad" maxLength={12}
+    value={minutes} onChangeText={setMinutes}
+    placeholder="하차 태그 후 몇 분 지났나요?" placeholderTextColor={c.sub}
+    style={[b.input,{color:c.ink,borderColor:c.edge,backgroundColor:c.paper}]}/>
+   <Text accessibilityLiveRegion="polite" style={[b.body,{color:c.ink}]}>{validMinutes?guide.message:'0부터 999까지의 정수로 입력하세요.'}</Text>
+   {guide.rules.map((rule,i)=><Label key={i} c={c}>· {rule}</Label>)}
+   <Label c={c} warn>교통카드의 실제 기록을 읽지 않습니다. 추가 운임이 생길 수 있습니다.</Label>
+   <Sources c={c} rows={[{title:'운임 안내',asOf:guide.effectiveOn,url:guide.sourceUrl,checkedAt:guide.checkedOn}]}/>
+  </>}
+ </View>;
+}
+function Observation({c,row,history,now,focused,onPick}){
+ const info=describe(row,now,history);
+ const t=row.train;
+ return <TouchableOpacity disabled={history} accessibilityRole="button"
+  accessibilityState={{disabled:history,selected:focused}} onPress={()=>onPick(t)}
+  style={[b.observation,{borderColor:focused?c.accent:c.edge,backgroundColor:focused?c.tint:c.paper}]}>
+  <Text style={[b.strong,{color:c.ink}]}>{focused?(info.valid?'관심 · ':'선택 · '):''}{info.way} {t.trainId}편 · {info.state}</Text>
+  <Label c={c} warn={!info.valid}>{info.label} · {info.stamp} 서울</Label>
+  {!!info.next&&<Label c={c}>본선 기준 다음 역 · {info.next}</Label>}
+ </TouchableOpacity>;
+}
+function StationRow({c,station,first,last,panel,onPress,now,history,onPick,highlight}){
+ const [limit,setLimit]=useState(3);
+ const displayed=station.observations.slice(0,limit);
+ const pin=station.observations.find(o=>o.train===highlight);
+ if(pin&&!displayed.includes(pin))displayed.unshift(pin);
+ return <View>
+  <View style={b.row}>
+   <View accessible={false} style={b.track}>
+    <View style={[b.line,{top:first?31:0,bottom:last?undefined:0,height:last?31:undefined,backgroundColor:c.rail}]}/>
+    {displayed.length?<TrainMarker muted={history||!displayed.some(row=>row.freshness==='fresh')}/>:
+    <View style={[b.dot,{borderColor:c.rail,backgroundColor:panel?c.rail:c.paper}]}>
+     {station.transfers.length>0&&<View style={[b.inner,{backgroundColor:panel?c.paper:c.rail}]}/>}
+    </View>}
+   </View>
+   <View style={b.stretch}>
+    <TouchableOpacity accessibilityRole="button" accessibilityLabel={station.name+'역 '+station.id+' 상세 · '+(station.transfers.join(', ')||'연결 노선 정보 없음')}
+      accessibilityState={{expanded:panel}} onPress={onPress} style={[b.stop,panel&&{backgroundColor:c.tint}]}>
+     <View style={b.stretch}>
+      <View style={b.wrap}><Text style={[b.code,{color:c.accent}]}>{station.id}</Text>
+       <Text style={[b.station,{color:c.ink}]}>{station.name}</Text></View>
+      {!!station.transfers.length&&<Text style={[b.small,{color:c.sub}]}>환승 · {station.transfers.join(' · ')}</Text>}
+     </View>
+     <Text accessible={false} style={[b.arrow,{color:c.accent}]}>{panel?'−':'＋'}</Text>
+    </TouchableOpacity>
+    {displayed.map((row,i)=><Observation key={i} c={c} row={row} now={now}
+      history={history} focused={highlight===row.train} onPick={onPick}/>)}
+    {station.observations.length>displayed.length&&<Action c={c} onPress={()=>setLimit(limit+5)}>{'열차 더 보기 · '+(station.observations.length-displayed.length)}</Action>}
+   </View>
+  </View>
+  {panel&&<StationPanel station={station} c={c} onClose={onPress}/>}
+ </View>;
+}
+
+export default function LineBoard({snapshot,history=false,now,loading,error,canRefresh,onRefresh,onPick,selected,initialStation}){
+ const scheme=useColorScheme();
+ const c=scheme==='dark'?palette.dark:palette.light;
+ const [query,setQuery]=useState(''),[center,setCenter]=useState(firstId);
+ const [expanded,setExpanded]=useState(null),[reverse,setReverse]=useState(false);
+ const [focus,setFocus]=useState(null);
+ const [shown,setShown]=useState(6);
+ const trains=snapshot?.trains||noTrains;
+ const mode=snapshot?.mode;
+ const map=useMemo(()=>lineObservations(trains,now),[trains,now]);
+ const searching=query.trim()!=='';
+ const found=useMemo(()=>searching?lineObservations(trains,now,query.trim()).stations:[],[trains,now,query,searching]);
+ const current=map.stations.find(s=>s.id===center)||map.stations[0];
+ const route=map.stations.filter(s=>s.route===current.route);
+ const main=current.route==='MAIN';
+ const visible=windowOf(route,current.id,main&&reverse);
+ const chosen=focus&&map.stations.find(s=>s.route===focus.route&&s.observations.some(o=>
+   o.freshness==='fresh' && identity(mode,o.train)===focus.key && Date.parse(o.train.observedAt)>=focus.time));
+ const highlight=selected || chosen?.observations.find(o=>o.freshness==='fresh'&&identity(mode,o.train)===focus.key)?.train;
+ function go(id,open=false){setCenter(id);setExpanded(open?id:null);setQuery('');}
+ useEffect(()=>{if(initialStation?.id)go(initialStation.id,true);},[initialStation]);
+ useEffect(()=>{if(!snapshot)setFocus(null);},[snapshot]);
+ useEffect(()=>{
+  if(!selected)return;
+  const s=map.stations.find(item=>item.observations.some(o=>o.train===selected));
+  if(s){
+   const row=s.observations.find(o=>o.train===selected);
+   setFocus(row.freshness==='fresh'?{key:identity(mode,selected),route:s.route,time:Date.parse(selected.observedAt)}:null);
+   go(s.id);
+  }else setFocus(null);
+ },[selected,mode]);
+ useEffect(()=>{
+  if(snapshot&&!history&&!focus){
+   const observed=map.stations.find(s=>s.observations.length);
+   if(observed&&!expanded&&!searching)setCenter(observed.id);
+  }
+ },[snapshot]);
+ function page(step){const s=shiftStation(route,current.id,main&&reverse,step);if(s)go(s.id);}
+ const source=mode==='SAMPLE'?'서울시 공개 샘플':mode==='LIVE'?'서울시 실시간 조회':'역 정보';
+ return <View style={[b.board,{backgroundColor:c.paper,borderColor:c.edge}]} testID="line-board">
+  <View style={b.hero}>
+   <View style={b.wrap}>
+    <View style={b.stretch}>
+     <Text style={b.lineLabel}>서울 지하철  /  02</Text>
+     <Text accessibilityRole="header" style={b.title}>2호선 노선도</Text>
+    </View>
+    <LittleTrain/>
+   </View>
+   <Text style={b.heroText}>{history?'이전 조회 · ':''}{source}{snapshot?'  ·  '+trains.length+'건':'  ·  열차 조회 전'}</Text>
+   {!!snapshot&&<Text style={b.heroText}>수신 {seoulStamp(snapshot.receivedAt)} 서울</Text>}
+  </View>
+  <View style={b.content}>
+   <Label c={c}>{!snapshot?'역을 눌러 시설과 환승을 확인하세요. 열차는 아래 서버 연결 후 조회할 수 있습니다.':
+    mode==='SAMPLE'?'공개 샘플은 실제 운행 정보가 아닙니다.':'서버 조회 시점의 자료입니다. 운행 중 지연될 수 있습니다.'}</Label>
+   {canRefresh&&<Action c={c} onPress={onRefresh} disabled={loading} active>{loading?'열차 정보 조회 중…':'열차 정보 새로고침'}</Action>}
+   {!!error&&history&&<Text accessibilityRole="alert" style={[b.small,{color:c.warning}]}>조회 실패 · 아래 연결 상태를 확인하세요.</Text>}
+   {history&&<Label c={c} warn>마지막 관측만 표시 중 · 현재 위치와 다음 역은 확인할 수 없습니다.</Label>}
+   {snapshot&&!trains.length&&!history&&<Label c={c}>응답에 열차가 없습니다. 역 정보는 계속 볼 수 있습니다.</Label>}
+   {!!snapshot&&<Label c={c}>관측 기준역을 표시합니다. 탑승·GPS 위치와 다를 수 있습니다. 관심 열차를 눌러도 알림은 켜지지 않습니다.</Label>}
+   {focus&&(chosen?<Action c={c} onPress={()=>go(chosen.id)}>{'관심 열차 보기 · '+chosen.name+'역'}</Action>:
+    <Label c={c} warn>관심 열차의 새 관측을 찾지 못했습니다.</Label>)}
+   {map.unplaced.length>0&&<Label c={c} warn>{map.unplaced.length}건은 역 위치 미확인 · 노선도 배치 제외</Label>}
+   <TextInput accessibilityLabel="노선도 역명, 역번호 또는 열차번호 검색" style={[b.input,{borderColor:c.edge,color:c.ink,backgroundColor:c.soft}]}
+    value={query} maxLength={100} onChangeText={v=>{setQuery(v);setShown(6);}} placeholder="역명 · 역번호 · 열차번호 검색" placeholderTextColor={c.sub}/>
+   {searching?<View style={b.block}>
+    <View style={b.wrap}>
+     <Text accessibilityLiveRegion="polite" style={[b.strong,{color:c.ink,flexGrow:1}]}>검색 결과 {found.length}개</Text>
+     <Action c={c} onPress={()=>setQuery('')}>검색 지우기</Action>
+    </View>
+    {!found.length&&<Label c={c}>일치하는 역이 없습니다. 다른 이름이나 번호를 입력하세요.</Label>}
+    {found.slice(0,shown).map(s=><Action key={s.id} c={c} onPress={()=>go(s.id,true)}>{s.name+' · '+s.id+' · '+routeNames[s.route]}</Action>)}
+    {found.length>shown&&<Action c={c} onPress={()=>setShown(shown+6)}>검색 결과 더 보기</Action>}
+   </View>:<>
+    <View style={b.wrap}>
+     {Object.entries(routeNames).map(([k,title])=><Action c={c} key={k} active={k===current.route}
+      onPress={()=>{if(k!==current.route)go(k==='MAIN'?firstId:map.stations.find(s=>s.route===k).id);}}>{title}</Action>)}
+    </View>
+    {main?<View style={b.wrap}>
+      <Action c={c} active={!reverse} onPress={()=>setReverse(false)}>내선 순서 ↓</Action>
+      <Action c={c} active={reverse} onPress={()=>setReverse(true)}>외선 순서 ↓</Action>
+     </View>:<Label c={c}>{current.route==='SEONGSU'?'성수':'신도림'}역 분기 · 역번호 순서</Label>}
+    <Label c={c}>{main?'순환 본선 · ':''}{visible[0].name} → {visible[visible.length-1].name} · {route.length}역 중 {visible.length}역</Label>
+    <View>{visible.map((s,i)=><StationRow key={s.id} station={s} c={c} first={!i} last={i===visible.length-1}
+      panel={expanded===s.id} onPress={()=>setExpanded(expanded===s.id?null:s.id)}
+      history={history} now={now} highlight={highlight} onPick={onPick}/>)}</View>
+    {route.length>visible.length&&<View style={b.wrap}>
+     <Action c={c} label="이전 구간으로 이동" onPress={()=>page(-4)}>↑ 이전 구간</Action>
+     <Action c={c} label="다음 구간으로 이동" onPress={()=>page(4)}>↓ 다음 구간</Action>
+    </View>}
+    <Label c={c}>서울시 노선도 · {STATION_LINE_SOURCE.asOf} 공개 자료 · 역번호는 탐색용</Label>
+   </>}
+  </View>
+ </View>;
+}
+const b=StyleSheet.create({
+ board:{borderWidth:1,borderRadius:22,overflow:'hidden',marginVertical:12},
+ hero:{backgroundColor:'#075443',padding:18,gap:5},
+ lineLabel:{fontSize:13,color:'#B2F7CB',fontWeight:'800',letterSpacing:1.2},
+ title:{fontSize:25,fontWeight:'800',color:'#FFFFFF',marginTop:4},
+ heroText:{color:'#EBFFF4',fontSize:15,fontWeight:'600'},
+ content:{padding:13,gap:11},block:{gap:6},details:{padding:12,borderRadius:16,gap:10,marginVertical:7},
+ row:{flexDirection:'row',alignItems:'stretch'},wrap:{flexDirection:'row',flexWrap:'wrap',alignItems:'center',gap:7},
+ stretch:{flex:1,minWidth:0},small:{fontSize:14,lineHeight:21,flexShrink:1},body:{fontSize:15,lineHeight:23},
+ strong:{fontSize:15,fontWeight:'700',flexShrink:1},heading:{fontSize:17,fontWeight:'800',flexShrink:1},
+ station:{fontSize:19,fontWeight:'800',flexShrink:1},code:{fontSize:14,fontWeight:'700',fontVariant:['tabular-nums']},
+ arrow:{fontSize:22,fontWeight:'600'},track:{width:26,alignItems:'center'},line:{position:'absolute',width:5,left:10},
+ dot:{height:19,width:19,borderRadius:10,borderWidth:4,marginTop:22,alignItems:'center',justifyContent:'center'},
+ inner:{width:5,height:5,borderRadius:3},stop:{minHeight:64,paddingHorizontal:9,paddingVertical:11,borderRadius:12,alignItems:'center',flexDirection:'row',gap:4},
+ input:{borderWidth:1,borderRadius:12,paddingHorizontal:12,paddingVertical:11,minHeight:50,fontSize:15},
+ action:{borderRadius:12,minHeight:48,paddingHorizontal:11,paddingVertical:11,alignItems:'center',justifyContent:'center',flexGrow:1,flexShrink:1},
+ actionText:{fontSize:15,fontWeight:'700',textAlign:'center',flexShrink:1},
+ observation:{gap:3,borderWidth:1,borderRadius:11,minHeight:52,marginBottom:7,padding:10},
+ entry:{borderRadius:12,padding:11,gap:4},
+ marker:{width:25,height:27,marginTop:18,borderWidth:2,borderRadius:8,borderColor:'#125348',alignItems:'center',justifyContent:'center',gap:3},
+ miniScreen:{width:16,height:10,borderRadius:4,backgroundColor:'#143F3A',flexDirection:'row',alignItems:'center',justifyContent:'space-evenly'},
+ pupil:{width:3,height:4,backgroundColor:'#FFFFFF',borderRadius:2},miniStripe:{width:12,height:3,backgroundColor:'#007954',borderRadius:1},
+ cab:{width:64,height:69,alignItems:'center',justifyContent:'center'},
+ roof:{width:32,height:6,backgroundColor:'#92DABE',borderTopLeftRadius:7,borderTopRightRadius:7},
+ shell:{width:58,height:54,backgroundColor:'#BDFBD4',borderRadius:15,paddingHorizontal:5,alignItems:'center',justifyContent:'center',gap:4},
+ sign:{flexDirection:'row',gap:3,backgroundColor:'#173D39',borderRadius:5,paddingHorizontal:5,paddingVertical:3},
+ led:{backgroundColor:'#FFD966',width:4,height:2},glass:{width:46,height:20,backgroundColor:'#143F3A',borderRadius:8,flexDirection:'row',alignItems:'center',justifyContent:'center',gap:7},
+ eye:{height:7,width:5,borderRadius:3,backgroundColor:'#FFFEF5'},
+ smile:{width:9,height:6,borderWidth:2,borderTopWidth:0,borderColor:'#FFFEF5',borderBottomLeftRadius:8,borderBottomRightRadius:8,marginTop:5},
+ bumper:{width:45,flexDirection:'row',alignItems:'center',justifyContent:'space-between'},lamp:{width:9,height:6,backgroundColor:'#FFCC65',borderRadius:4},
+ plate:{width:14,height:4,backgroundColor:'#007954',borderRadius:2},wheels:{width:42,flexDirection:'row',justifyContent:'space-between'},
+ wheel:{width:10,height:6,borderBottomLeftRadius:4,borderBottomRightRadius:4,backgroundColor:'#A9C7C0'}
+});

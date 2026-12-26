@@ -2,15 +2,18 @@ import React, {useEffect, useRef, useState} from 'react';
 import {ActivityIndicator, AppState, StyleSheet, Text, TextInput, TouchableOpacity, View} from 'react-native';
 import * as SecureStore from 'expo-secure-store';
 import {fetch as expoFetch} from 'expo/fetch';
+import LineBoard from './LineBoard';
 import MonitorPanel from './MonitorPanel';
 const {fetchTrains, trainStatus, nextObservationExpiry, filterTrains}=require('./liveApi');
+const {safeSnapshot}=require('./boardState');
 const {createConnectionStore}=require('./connectionStore');
 const connectionStore=createConnectionStore(SecureStore,__DEV__);
 const directionLabels={INNER:'내선',OUTER:'외선'};
 const stateLabels={ENTERING:'진입',ARRIVED:'도착',DEPARTED:'출발',PREVIOUS_DEPARTED:'전역 출발'};
 const freshnessLabels={fresh:'최근 정보 (60초 이내)',stale:'오래된 정보 (60초 초과)',unknown:'정보 시각 확인 불가'};
 
-export default function LiveTrains() {
+export default function LiveTrains({initialStation}) {
+  const [lastBoard,setLastBoard]=useState(null);
   const [server,setServer]=useState(__DEV__?'http://10.0.2.2:8080':'');
   const [accessToken,setAccessToken]=useState(''),[connection,setConnection]=useState(null),[connectionLoading,setConnectionLoading]=useState(true),[saving,setSaving]=useState(false);
   const [result,setResult]=useState(null), [error,setError]=useState(''), [selected,setSelected]=useState(null), [loading,setLoading]=useState(false), [clock,setClock]=useState(Date.now()), [query,setQuery]=useState('');
@@ -36,7 +39,7 @@ export default function LiveTrains() {
     const timer=setTimeout(()=>setClock(Date.now()),Math.max(1,expiry-Date.now()));
     return ()=>clearTimeout(timer);
   },[result,clock]);
-  function invalidate(){sequence.current++;setLoading(false);setResult(null);setSelected(null);setError('');}
+  function invalidate(){setLastBoard(null);sequence.current++;setLoading(false);setResult(null);setSelected(null);setError('');}
   function changeServer(value){if(storageLock.current)return;revision.current++;invalidate();setServer(value);setAccessToken('');setConnection(null);}
   function changeAccessToken(value){if(storageLock.current)return;revision.current++;invalidate();setAccessToken(value);setConnection(null);}
   async function saveConnection(){
@@ -64,13 +67,16 @@ export default function LiveTrains() {
     const currentConnection=connection;
     const current=++sequence.current;
     setLoading(true);setError('');setResult(null);setSelected(null);
-    try {const next=await fetchTrains(currentConnection.server,__DEV__,expoFetch,currentConnection.accessToken);if(current===sequence.current){setResult(next);setClock(Date.now());}}
+    try {const next=await fetchTrains(currentConnection.server,__DEV__,expoFetch,currentConnection.accessToken);if(current===sequence.current){const receivedAt=Date.now();const safe=safeSnapshot(next,lastBoard,receivedAt);setLastBoard(safe);setResult(safe);setClock(receivedAt);}}
     catch(e){if(current===sequence.current)setError(e?.message || '서버 연결을 확인하세요.');}
     finally {if(current===sequence.current)setLoading(false);}
   }
   const matches=result?filterTrains(result.trains,query):[];
   const selectedIsFresh=selected && trainStatus(selected,clock)==='fresh';
   return <View>
+    <LineBoard initialStation={initialStation} snapshot={lastBoard} history={!result&&!!lastBoard}
+      now={clock} error={error} loading={loading} canRefresh={!!connection&&!connectionLoading&&!saving}
+      onRefresh={refresh} onPick={setSelected} selected={selected}/>
     <Text style={styles.heading}>4. 열차 정보 조회 (시험 기능)</Text>
     <Text style={styles.help}>서울 2호선의 서버 조회 결과를 확인합니다. 열차 선택은 조회용이며 탑승을 확인하거나 하차 알림과 연결하지 않습니다.</Text>
     <Text style={styles.help}>서버 주소: HTTPS 사용. Metro 개발 모드에서 Android 에뮬레이터의 PC 서버는 http://10.0.2.2:8080, USB 연결 기기는 adb reverse 후 http://127.0.0.1:8080을 사용할 수 있습니다. 실제 기기의 HTTPS 서버 연결은 별도 설정이 필요합니다.</Text>
