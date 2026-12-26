@@ -2,6 +2,7 @@ import React,{useEffect,useMemo,useState} from 'react';
 import {StyleSheet,Text,TextInput,TouchableOpacity,View,useColorScheme} from 'react-native';
 const {LINE_STATIONS,STATION_LINE_SOURCE,lineObservations}=require('./lineObservations');
 const {getStationFacts}=require('./stationFacts');
+const {transferOptions,findTransfer}=require('./transferGuide');
 const {fareGuide}=require('./fareGuide');
 const {seoulStamp,windowOf,shiftStation,describe,identity}=require('./boardState');
 
@@ -49,12 +50,47 @@ function Sources({c,rows}){
   <Text selectable style={[b.small,{color:c.accent}]}>{source.url}</Text>
  </View>);
 }
+function CityHallTransfer({station,options,c}){
+ const [choice,setChoice]=useState(null);
+ const picked=findTransfer(station,choice);
+ return <View style={b.block}>
+  <Label c={c} strong>시청역 빠른 환승</Label>
+  <View style={b.wrap}>
+   <Action c={c} active={choice?.fromCode===options.fromCode}
+    onPress={()=>setChoice({fromCode:options.fromCode,toCode:options.toCode})}>1호선 → 2호선</Action>
+   <Action c={c} active={choice?.fromCode===options.toCode}
+    onPress={()=>setChoice({fromCode:options.toCode,toCode:options.fromCode})}>2호선 → 1호선</Action>
+  </View>
+  {!choice?<Label c={c}>타고 온 노선과 갈아탈 노선을 선택하세요.</Label>:
+   choice.fromCode!==options.fromCode?<Label c={c} warn>2호선 → 1호선은 칸과 문 위치 미확인</Label>:<>
+    <Label c={c}>타고 온 1호선 열차의 진행 방향</Label>
+    <View style={b.wrap}>
+     {options.arrivals.map(name=><Action c={c} key={name} active={choice.arrivalTowards===name}
+      onPress={()=>setChoice({...choice,arrivalTowards:name,departTowards:null})}>{name+' 방면'}</Action>)}
+    </View>
+    {!!choice.arrivalTowards&&<>
+     <Label c={c}>갈아탈 2호선 열차의 진행 방향</Label>
+     <View style={b.wrap}>
+      {options.departures.map(name=><Action c={c} key={name} active={choice.departTowards===name}
+       onPress={()=>setChoice({...choice,departTowards:name})}>{name+' 방면'}</Action>)}
+     </View>
+    </>}
+    {picked?<View style={b.entry}>
+     <Label c={c} strong>1호선 {picked.arrivalTowards} 방면 하차 · {picked.alight}</Label>
+     <Label c={c} strong>2호선 {picked.departTowards} 방면 승차 · {picked.board}</Label>
+     <Label c={c}>승차 위치는 환승 통로에서 가까운 문입니다. 서울교통공사 환승표 {picked.row}행 기준입니다.</Label>
+    </View>:<Label c={c}>두 열차의 진행 방향을 모두 선택하면 칸과 문을 표시합니다.</Label>}
+   </>}
+  <Label c={c}>통로 이동 방향은 현장 표지판을 확인하세요.</Label>
+ </View>;
+}
 function StationPanel({station,c,onClose}){
  const [tab,setTab]=useState('facility');
  const [kind,setKind]=useState('reentry');
  const [minutes,setMinutes]=useState('');
  const [showSources,setShowSources]=useState(false);
  const facts=getStationFacts(station);
+ const options=transferOptions(station);
  const validMinutes=/^[0-9]{0,3}$/.test(minutes);
  const guide=fareGuide({kind,stationId:station.id,route:station.route,line:'2호선',elapsedMinutes:!validMinutes||minutes===''?undefined:Number(minutes)});
  return <View style={[b.details,{backgroundColor:c.tint}]}>
@@ -78,12 +114,12 @@ function StationPanel({station,c,onClose}){
    <Label c={c}>개찰구 방향과 전체 출구 위치는 미확인입니다.</Label>
    <Label c={c} strong>갈아타기</Label>
    <Label c={c}>{station.transfers.length?'노선도상 연결 · '+station.transfers.join(' · '):'확인된 연결 노선 없음'}</Label>
-   {facts?.fastTransfers?.length?facts.fastTransfers.map((r,i)=>
+   {options?<CityHallTransfer station={station} options={options} c={c}/>:facts?.fastTransfers?.length?facts.fastTransfers.map((r,i)=>
     <Label key={i} c={c}>{r.direction} → {r.toLine} · {r.position}</Label>):
     <Label c={c}>빠른 환승 칸·문과 통로 방향 미확인</Label>}
    <Label c={c}>운행 시간과 통로 개방 여부는 역 안내를 확인하세요.</Label>
    <Action c={c} onPress={()=>setShowSources(!showSources)}>{showSources?'출처 접기':'자료 출처·확인일'}</Action>
-   {showSources&&<Sources c={c} rows={[STATION_LINE_SOURCE,...(facts?.sources||[])]}/>}
+   {showSources&&<Sources c={c} rows={[STATION_LINE_SOURCE,...(facts?.sources||[]),options?.source]}/>}
   </>:<>
    <View style={b.wrap}>
     <Action c={c} active={kind==='reentry'} onPress={()=>setKind('reentry')}>같은 역 재승차</Action>
@@ -97,7 +133,7 @@ function StationPanel({station,c,onClose}){
    <Text accessibilityLiveRegion="polite" style={[b.body,{color:c.ink}]}>{validMinutes?guide.message:'0부터 999까지의 정수로 입력하세요.'}</Text>
    {guide.rules.map((rule,i)=><Label key={i} c={c}>· {rule}</Label>)}
    <Label c={c} warn>교통카드의 실제 기록을 읽지 않습니다. 추가 운임이 생길 수 있습니다.</Label>
-   <Sources c={c} rows={[{title:'운임 안내',asOf:guide.effectiveOn,url:guide.sourceUrl,checkedAt:guide.checkedOn}]}/>
+   <Sources c={c} rows={[{title:'운임 안내',asOf:guide.effectiveOn,url:guide.sourceUrl,checkedAt:guide.checkedOn},guide.cardSource]}/>
   </>}
  </View>;
 }

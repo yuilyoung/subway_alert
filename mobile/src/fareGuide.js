@@ -7,10 +7,17 @@ const FARE_SOURCES = Object.freeze({
 });
 const CHECKED_ON = '2026-12-26';
 
+const CLIMATE_SOURCE = Object.freeze({
+  title: '서울시 · 기후동행카드 재승차 안내',
+  url: 'https://news.seoul.go.kr/traffic/archives/518844',
+  asOf: '2026-10-01', checkedAt: CHECKED_ON,
+});
+
 const REENTRY_RULES = [
   '하차 태그 후 15분 이내에 같은 역, 같은 호선의 개찰구로 재진입한 경우가 대상입니다.',
   '서울교통공사 2호선 기준입니다. 이용할 개찰구의 운영기관과 대상 구간을 확인하세요.',
-  '같은 선·후불 교통카드를 사용하세요. 1회권·정기권은 제외됩니다.',
+  '같은 선·후불 교통카드를 사용하세요. 지하철 1회권·정기권은 제외됩니다.',
+  '기후동행카드는 이 카드로 승차할 수 있는 역에서만 적용됩니다.',
   '지하철 이용 중 한 번만 기본운임을 면제하며 환승 1회로 처리합니다. 이동 거리에 따라 추가운임이 생길 수 있습니다.',
 ];
 const TRANSFER_RULES = [
@@ -74,6 +81,9 @@ function conditions(input) {
     if (transfersUsed === 4) return ['OUTSIDE', '이미 4회 환승했습니다.'];
     if (eligibleRoute !== true) return ['CHECK', '버스와 전철이 모두 통합환승 대상인지 확인하세요.'];
   }
+  if (reentry && card === 'climate') {
+    return ['CHECK', '해당 역에서 기후동행카드로 승차할 수 있는지 확인하세요.'];
+  }
   if (!['prepaid', 'postpaid'].includes(card) || sameCard !== true || tagged !== true ||
       !Number.isInteger(transfersUsed) || transfersUsed < 0 || transfersUsed > 3) {
     return ['CHECK', '카드 종류와 승하차 태그, 환승 횟수를 확인하세요.'];
@@ -96,7 +106,7 @@ function fareGuide(input) {
     rules: [...(kind === 'reentry' ? REENTRY_RULES : TRANSFER_RULES)],
     sourceUrl: FARE_SOURCES[kind],
     checkedOn: CHECKED_ON,
-    ...(kind === 'reentry' ? { effectiveOn: '2023-10-07' } : {}),
+    ...(kind === 'reentry' ? { effectiveOn: '2023-10-07', cardSource: CLIMATE_SOURCE } : {}),
   };
 }
 

@@ -18,7 +18,9 @@ const outside = '개찰구 밖';
 // Board id, canonical name, then one entry per distinct location.
 // nearestExit describes that restroom only. It does not identify a gate or an exit route.
 const locations = [
-  ['201', '시청', room('지하 2층 환승 통로', outside, '11번 출구')],
+  ['201', '시청',
+    room('지하 1층 9·10번 출구 옆', inside, '10번 출구'),
+    room('지하 2층 환승 통로', outside, '11번 출구')],
   ['202', '을지로입구', room('지하 1층 다 게이트 옆', outside, '4번 출구')],
   ['203', '을지로3가', room('지하 1층 다 게이트 옆', outside, '2번 출구')],
   ['204', '을지로4가', room('지하 1층 1·2번 출구 옆', outside, '2번 출구')],
@@ -80,7 +82,7 @@ function getStationFacts(station) {
   if (code) sources.push(code === '201' ? cityHallCode : codes);
   return {
     name, line, operator: '서울교통공사', stationCode: code, restrooms, sources,
-    fastTransfers: [], // No verified arrival direction + target line + car and door yet.
+    fastTransfers: [], // Transfers out of Line 2 only. Incoming routes require both directions.
   };
 }
 

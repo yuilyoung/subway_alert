@@ -80,7 +80,7 @@ test('every location has dated evidence and no transfer door is inferred from a 
       count++;
     }
   }
-  assert.equal(count, 37);
+  assert.equal(count, 38);
 });
 
 test('Dorimcheon uses only its branch id, never a claimed external station code', () => {
