@@ -108,13 +108,28 @@ def poll_limit(monitor):
     return number(source, r'this\(gateway,Clock\.systemUTC\(\),([^,)]*)')
 
 
+def optional_firebase_config(text):
+    """Match the reviewed Expo opt-in without evaluating JavaScript or depending on its layout."""
+    reviewed = """module.exports = ({config}) => {
+        const googleServicesFile = process.env.GOOGLE_SERVICES_JSON;
+        return {...config, android: {...config.android, ...(googleServicesFile ? {googleServicesFile} : {})}};
+    };"""
+
+    def tokens(js):
+        parts = re.findall(r'[a-zA-Z_$][a-zA-Z_0-9$]*|=>|\.\.\.|\S', js)
+        return [part for index, part in enumerate(parts)
+                if part != ',' or parts[index + 1:index + 2] != ['}']]
+
+    return tokens(text) == tokens(reviewed)
+
+
 def audit():
     """Static checks detect source drift. No inference about running instances."""
     limits = java('access/ApiRateLimits')
     provider = java('live/SeoulTrainProvider')
     monitor = java('monitor/MonitorService')
     scheduler = java('monitor/MonitorScheduler')
-    direct = number(limits, r'liveUsed>=(\d+)\)')
+    direct = number(limits, r'exhausted=liveUsed>=(\d+);')
     polls = poll_limit(monitor)
     pages = number(provider, r'DAILY_LIVE_PAGES\s*=\s*(\d+);')
     checks = {
@@ -125,7 +140,9 @@ def audit():
                         'if(tokenHashes.isEmpty()) { reject(response,503,"API_UNAVAILABLE"); return; }',
                         'if(key<0) { reject(response,401,"API_UNAUTHORIZED"); return; }'),
         'quota': (0 < direct <= 240 and 0 < polls <= 600 and 0 < pages <= 1000
-                  and includes(limits, '"/api/live/trains".equals(path)', 'liveUsed++;')
+                  and includes(limits, '"/api/live/trains".equals(path)', 'liveUsed++;',
+                               'liveDate==null || today.isAfter(liveDate)',
+                               'if(today.isBefore(liveDate) || exhausted)')
                   and includes(provider, 'private synchronized void reserveLivePage()', 'pagesUsed++;',
                                'if(!sample)reserveLivePage();\n        Page page=parse(transport.get(url)',
                                'today.isBefore(budgetDay) || pagesUsed>=DAILY_LIVE_PAGES',
@@ -138,8 +155,7 @@ def audit():
         'firebase': (
             includes(java('push/NotificationConfiguration'), '!"true".equalsIgnoreCase(enabled)',
                      'GoogleCredentials.getApplicationDefault()')
-            and includes(source('mobile/app.config.js'), 'const googleServicesFile=process.env.GOOGLE_SERVICES_JSON;',
-                         'googleServicesFile?{googleServicesFile}:{}')
+            and optional_firebase_config(source('mobile/app.config.js'))
             and includes(active(read_public('.github/workflows/ci.yml')),
                          'workflow_dispatch:\n    inputs:\n      firebase_android:',
                          'type: boolean\n        default: false',

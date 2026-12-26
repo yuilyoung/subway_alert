@@ -40,10 +40,13 @@ final class ApiRateLimits {
     if("/api/live/trains".equals(path)) {
       var instant=clock.instant();
       LocalDate today=instant.atZone(SEOUL).toLocalDate();
-      if(!today.equals(liveDate)){liveDate=today;liveUsed=0;}
-      if(liveUsed>=240) {
-        var midnight=today.plusDays(1).atStartOfDay(SEOUL).toInstant();
-        return Math.max(1,(long)Math.ceil(Duration.between(instant,midnight).toNanos()/1_000_000_000.0));
+      if(liveDate==null || today.isAfter(liveDate)){liveDate=today;liveUsed=0;}
+      // A corrected wall clock must not reopen yesterday or refill today's shared budget.
+      boolean exhausted=liveUsed>=240;
+      if(today.isBefore(liveDate) || exhausted) {
+        var next=exhausted?liveDate.plusDays(1):liveDate;
+        var midnight=next.atStartOfDay(SEOUL).toInstant();
+        return Duration.between(instant,midnight).plusNanos(999_999_999).getSeconds();
       }
       retry=live.acquire(now);
       if(retry>0)return retry;

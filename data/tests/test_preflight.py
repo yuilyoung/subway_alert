@@ -60,6 +60,8 @@ class OfflinePreflightTests(unittest.TestCase):
             ('SeoulTrainProvider.java', 'if(!sample)reserveLivePage();', '/* if(!sample)reserveLivePage(); */'),
             ('SeoulTrainProvider.java', 'pagesUsed++;', ''),
             ('ApiRateLimits.java', 'liveUsed++;', ''),
+            ('ApiRateLimits.java', 'today.isAfter(liveDate)', '!today.equals(liveDate)'),
+            ('ApiRateLimits.java', 'today.isBefore(liveDate)', 'false'),
             ('ApiAccessFilter.java', 'if(key<0)', 'if(false)'),
             ('ApiAccessFilter.java', 'if(tokenHashes.isEmpty())', 'if(false)'),
             ('NotificationConfiguration.java', '!"true".equalsIgnoreCase(enabled)', 'false'),
@@ -83,6 +85,27 @@ class OfflinePreflightTests(unittest.TestCase):
                 self.assertEqual(report['test'], 'FAIL')
                 self.assertEqual(report['release'], 'BLOCKED')
                 self.assertNotIn('fake-never-echo', json.dumps(report))
+
+    def test_formatted_firebase_opt_in_preserves_behavior_but_unconditional_use_fails(self):
+        original = preflight.read_public
+        formatted = """module.exports = ({ config }) => {
+          const googleServicesFile = process.env.GOOGLE_SERVICES_JSON;
+          return {
+            ...config,
+            android: { ...config.android, ...(googleServicesFile ? { googleServicesFile } : {}) },
+          };
+        };"""
+        for text, expected in (
+            (formatted, True),
+            (formatted.replace('...config.android,', '...config.android, googleServicesFile: "x",'), False),
+            (formatted.replace('googleServicesFile ?', 'true ?'), False),
+            (formatted.replace('process.env.GOOGLE_SERVICES_JSON', 'undefined'), False),
+            (formatted + 'module.exports = () => ({});', False),
+        ):
+            with self.subTest(text=text), patch.object(
+                preflight, 'read_public', lambda path: text if path == 'mobile/app.config.js' else original(path)
+            ):
+                self.assertEqual(preflight.audit()['checks']['firebase'], expected)
 
     def test_offline_entry_point_blocks_source_drift_and_reports_actual_lower_limits(self):
         original = preflight.read_public
