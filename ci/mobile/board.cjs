@@ -1,5 +1,5 @@
 /**
- * Usage: node check.cjs /path/to/repository [case] > report.jsonl
+ * Usage: node ci/mobile/board.cjs /path/to/repository [case] > report.jsonl
  * Requires react + react-test-renderer 19.1.0 beside this harness and Babel
  * from the app's npm ci (or set MOBILE_DEPS_DIR to another installed mobile/).
  * No phone, real API, credential, native service or network access is needed.
@@ -9,6 +9,7 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const assert = require("node:assert/strict");
+const ui = require("./ui-regression.cjs");
 const { createRequire } = require("node:module");
 const root = path.resolve(__dirname, "..");
 const renderDeps = createRequire(
@@ -47,6 +48,7 @@ const fixtures = [
   "off-window",
   "fresh-refresh",
   "regressed-refresh",
+  ...ui.cases,
 ]
   .filter((name) => !process.argv[3] || process.argv[3] === name)
   .map((name) => ({ name, mode: "SAMPLE", fresh: true, ageMs: 10000 }));
@@ -99,6 +101,8 @@ function createClock(start) {
       setInterval: schedule(true),
       clearTimeout: clear,
       clearInterval: clear,
+      requestAnimationFrame: (cb) => schedule(false)(() => cb(now), 16),
+      cancelAnimationFrame: clear,
     },
     elapsed: () => now - start,
     advance,
@@ -189,6 +193,14 @@ function makeNative(fixture) {
     const method = request.method || "GET";
     if (url === origin + "/api/live/trains?line=2" && method === "GET") {
       calls.lookups++;
+      if (fixture.name === "ui-first-429" && calls.lookups === 1)
+        return {
+          ok: false,
+          status: 429,
+          headers: {
+            get: (name) => (name.toLowerCase() === "retry-after" ? "30" : null),
+          },
+        };
       let rows = [train];
       const second = calls.lookups === 2;
       const at = (station) => ({ ...train, station });
@@ -277,12 +289,14 @@ function makeNative(fixture) {
     "ActivityIndicator",
   ];
   const listen = () => ({ remove() {} });
+  const host = ui.createHost();
   const native = {
+    "react-native-safe-area-context": host.safeArea,
     "react-native": {
+      ...host.rn,
       ...Object.fromEntries(hosts.map((s) => [s, s])),
       Platform: { OS: "android", Version: 34 },
-      StyleSheet: { create: (styles) => styles },
-      useColorScheme: () => "light",
+      StyleSheet: { create: (styles) => styles, flatten: ui.flatten },
       AppState: { addEventListener: listen },
       Alert: {
         alert: (title, body, actions) => alerts.push({ title, body, actions }),
@@ -319,14 +333,14 @@ function makeNative(fixture) {
     },
     "expo/fetch": { fetch },
   };
-  return { native, calls, alerts };
+  return { native, calls, alerts, host };
 }
 
 const nodeText = (node) =>
   typeof node === "string" ? node : node.children.map(nodeText).join("");
 async function run(fixture) {
   const clock = createClock(serverTime + (fixture.skewMs || 0));
-  const { native, calls, alerts } = makeNative(fixture);
+  const { native, calls, alerts, host } = makeNative(fixture);
   const App = loadApp(native, clock);
   let view;
   const screens = [],
@@ -379,8 +393,33 @@ async function run(fixture) {
   }
   try {
     await act(async () => {
-      view = Renderer.create(React.createElement(App));
+      view = Renderer.create(React.createElement(App), {
+        createNodeMock: host.createNodeMock,
+      });
     });
+    if (ui.cases.includes(fixture.name)) {
+      const details = await ui.exercise(fixture.name, {
+        act,
+        board,
+        calls,
+        checks,
+        clock,
+        fill,
+        host,
+        nodes,
+        nodeText,
+        origin,
+        press,
+      });
+      checks.noTokenOrPost = calls.token === 0 && calls.post === 0;
+      return {
+        case: fixture.name,
+        pass: Object.values(checks).every(Boolean),
+        checks,
+        calls,
+        details,
+      };
+    }
     await fill("열차 조회 서버 주소", origin);
     await fill("서버 API 키", "x".repeat(43));
     await press("서버 주소와 API 키 저장");
@@ -485,6 +524,7 @@ async function run(fixture) {
 }
 
 (async () => {
+  assert.ok(fixtures.length, "Unknown board fixture");
   for (const fixture of fixtures) {
     const result = await run(fixture);
     console.log(JSON.stringify(result));

@@ -1,7 +1,5 @@
-eslint	mobile/App.js	no-unused-vars	0707bf681d69895f8477ecd095dedb28eb64cccc7399a9c12005eb3077bbc7a3
 eslint	mobile/App.js	react-hooks/exhaustive-deps	3440bf6a6be4ddedeb2032b0e5bdc79616fdaf14efeebbbf9b544fb52d6ab6dc
 eslint	mobile/src/FavoritePanel.js	no-unused-vars	d2d990a979f0747fedf7a5deaad11875dd81c9e55b9bbd2d22febba128dddac2
-eslint	mobile/src/LineBoard.js	no-unused-vars	5f79b4520ec0fb7a11d87a1fc4b37151ca22c9c9d1c435c62d9d818ee16535cd
 eslint	mobile/src/LineBoard.js	react-hooks/exhaustive-deps	08dda0ce34ac89b5c88bab8dce0baa76ba89fe31bea1cf06e0a560b9520e2354
 eslint	mobile/src/LineBoard.js	react-hooks/exhaustive-deps	abfbcc7488e980be3250d67ae0a8afe18bb2c364cf3adc2d5f182f779112ebd2
 eslint	mobile/src/LiveTrains.js	no-unused-vars	0707bf681d69895f8477ecd095dedb28eb64cccc7399a9c12005eb3077bbc7a3
