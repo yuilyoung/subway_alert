@@ -17,10 +17,15 @@ const polling={
 };
 async function deviceToken(){
  if(Platform.OS!=='android')throw new Error('Android 기기에서만 FCM 시험을 지원합니다.');
- await Notifications.setNotificationChannelAsync('subway-alerts',{name:'시험 알림',importance:Notifications.AndroidImportance.HIGH,vibrationPattern:[0,500,250,500]});
+ await Notifications.setNotificationChannelAsync('subway-alerts',{name:'시험 알림',importance:Notifications.AndroidImportance.HIGH,vibrationPattern:[0,500,250,500],lockscreenVisibility:Notifications.AndroidNotificationVisibility.PRIVATE});
  let permission=await Notifications.getPermissionsAsync();
  if(!permission.granted)permission=await Notifications.requestPermissionsAsync();
  if(!permission.granted)throw new Error('Android 알림 권한이 필요합니다.');
+ if(Platform.Version>=26){
+  const channel=await Notifications.getNotificationChannelAsync('subway-alerts');
+  if(!channel || !Number.isInteger(channel.importance) || channel.importance<=Notifications.AndroidImportance.NONE)
+   throw new Error('Android 설정에서 시험 알림 채널을 확인한 후 다시 시도하세요.');
+ }
  try {
   const value=await Notifications.getDevicePushTokenAsync();
   if(value?.type!=='android'||typeof value.data!=='string'||!value.data.trim())throw new Error('invalid');
