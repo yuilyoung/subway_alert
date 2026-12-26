@@ -169,4 +169,46 @@ class MonitorDurabilityTest {
     mvc.perform(post("/api/monitor-sessions/"+ID+"/test").header("X-Session-Token",SECRET)).andExpect(status().isServiceUnavailable());
     mvc.perform(post("/api/monitor-sessions").header("Idempotency-Key",ID).header("X-Session-Token",SECRET).contentType("application/json").content(MonitorRegistrationRecoveryTest.BODY)).andExpect(status().isServiceUnavailable());
   }
+
+  @Test void lateFetchCannotOverwriteANewerCancellationAcrossRestart(){
+    var f=new Fixture();var service=f.create();
+    service.start(ID,SECRET,REQUEST);
+    service.poll(()->{
+      f.clock.advance(10800);
+      assertThrows(MonitorService.NotFound.class,()->service.status(ID,SECRET));
+      assertEquals("TRACKING",service.start(ID,SECRET,REQUEST).status());
+      assertEquals("CANCELLED",service.cancel(ID,SECRET).status());
+      return new SeoulTrainProvider.Result("SAMPLE",List.of(),"none");
+    });
+    assertEquals("CANCELLED",service.status(ID,SECRET).status());
+    var restarted=f.create();
+    var replay=restarted.start(ID,SECRET,REQUEST);
+    restarted.poll(f::event);
+    assertAll(()->assertEquals("CANCELLED",replay.status()),()->assertEquals(0,f.sends.get()));
+  }
+
+  @Test void anAlreadyClaimedDeliveryMayFinishButCannotOverwriteAReusedId(){
+    for(boolean viaLookup:List.of(false,true)){
+      var f=new Fixture();
+      var ref=new java.util.concurrent.atomic.AtomicReference<MonitorService>();
+      var service=new MonitorService(new NotificationGateway(){
+        public boolean available(){return true;}
+        public Result send(String token,String previous,String destination,String mode){
+          f.sends.incrementAndGet();
+          f.clock.advance(10800);
+          var current=ref.get();
+          if(viaLookup)assertThrows(MonitorService.NotFound.class,()->current.status(ID,SECRET));
+          assertEquals("CANCELLED",current.cancel(ID,SECRET).status());
+          return Result.ACCEPTED;
+        }
+      },f.clock,600,f.disk);
+      ref.set(service);
+      service.start(ID,SECRET,REQUEST);
+      service.poll(f::event);
+      assertEquals(1,f.sends.get());
+      assertEquals("CANCELLED",f.disk.rows.get(ID).state());
+      assertEquals("NONE",f.disk.rows.get(ID).deliveryStatus());
+      assertEquals("CANCELLED",f.create().start(ID,SECRET,REQUEST).status());
+    }
+  }
 }

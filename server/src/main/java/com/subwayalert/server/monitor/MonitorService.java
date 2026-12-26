@@ -70,7 +70,7 @@ public final class MonitorService {
     final UUID id; final byte[] tokenHash,requestFingerprint;
     final String previous,destination; final Instant expires; final LiveTrainMatcher matcher;
     String fcmToken; volatile String status; String delivery="NONE",pollStatus="NOT_POLLED";
-    Instant lastManualTest; boolean inFlight;
+    Instant lastManualTest; boolean inFlight,retired;
     private Session(UUID id,byte[] tokenHash,byte[] requestFingerprint,String previous,String destination,
                     Instant expires,String fcmToken,LiveTrainMatcher matcher,String status) {
       this.id=id;this.tokenHash=tokenHash;this.requestFingerprint=requestFingerprint;
@@ -245,13 +245,15 @@ public final class MonitorService {
     catch(RuntimeException e){result=NotificationGateway.Result.FAILED;}
     synchronized(s){
       s.delivery=result==null?"FAILED":switch(result){case ACCEPTED->"FCM_ACCEPTED";case UNAVAILABLE->"UNAVAILABLE";case FAILED->"FAILED";};
-      s.inFlight=false;persist(s);
+      s.inFlight=false;
+      // This delivery was claimed before eviction. Its result belongs only to this generation.
+      if(!s.retired)persist(s);
     }
   }
   private synchronized Session authorized(UUID id,String secret){
     ready();Session s=sessions.get(id);
     if(s!=null && !clock.instant().isBefore(s.expires.plus(RETENTION))){
-      sessions.remove(id);throw new NotFound();
+      retire(s);sessions.remove(id);throw new NotFound();
     }
     if(s==null||!authorized(s,secret))throw new NotFound();
     return s;
@@ -293,12 +295,20 @@ public final class MonitorService {
     boolean limited=s.status.equals("TRACKING") && budget.blockedOn(clock.instant().atZone(SEOUL).toLocalDate(),dailyLimit);
     return new StatusResponse(s.id,s.status,"TEST",s.expires,s.delivery,limited?"DAILY_LIMIT":s.pollStatus,fcmAvailable());
   }
+  /** Caller holds the store lock. Outstanding fetches keep object references across clock changes. */
+  private void retire(Session s){
+    synchronized(s){
+      if(s.status.equals("TRACKING"))s.status="EXPIRED";
+      s.fcmToken=null;
+      s.retired=true;
+      try{store.delete(s.id);}catch(MonitorReceiptStore.Unavailable e){storageFailed=true;throw new Unavailable();}
+    }
+  }
   private void prune(Instant now){
     for(Session s:sessions.values())synchronized(s){expire(s,now);}
     var iterator=sessions.values().iterator();
     while(iterator.hasNext()){Session s=iterator.next();if(!now.isBefore(s.expires.plus(RETENTION))){
-      try{store.delete(s.id);}catch(MonitorReceiptStore.Unavailable e){storageFailed=true;throw new Unavailable();}
-      iterator.remove();
+      retire(s);iterator.remove();
     }}
   }
   private void expire(Session s,Instant now){if(s.status.equals("TRACKING")&&!now.isBefore(s.expires)){s.status="EXPIRED";s.fcmToken=null;persist(s);}}

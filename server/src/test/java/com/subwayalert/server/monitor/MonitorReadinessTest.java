@@ -125,4 +125,21 @@ class MonitorReadinessTest {
     for(var s:List.of(cancelled,later.get()))
       assertEquals("NOT_POLLED",f.service.status(s.id(),s.sessionToken()).pollStatus());
   }
+
+  @Test void clockCorrectionCannotResurrectAnEvictedPollAfterCancellation() {
+    var f=new Fixture();
+    var id=UUID.fromString(ID);
+    f.service.start(id,SECRET,request());
+    f.service.poll(()->{
+      f.clock.advance(10800); // expiry plus retention
+      assertThrows(MonitorService.NotFound.class,()->f.service.status(id,SECRET));
+      assertEquals("CANCELLED",f.service.cancel(id,SECRET).status());
+      assertEquals(0,f.sends.get());
+      f.clock.advance(-10799);
+      var train=new SeoulTrainProvider.Train("2","선릉","0202","INNER","DEPARTED",f.clock.instant(),false,true);
+      return new SeoulTrainProvider.Result("SAMPLE",List.of(train),"sample");
+    });
+    assertEquals("CANCELLED",f.service.status(id,SECRET).status());
+    assertEquals(0,f.sends.get(),"an old fetch must not send after an acknowledged cancellation");
+  }
 }
