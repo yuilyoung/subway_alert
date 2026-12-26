@@ -51,3 +51,39 @@ test('an expired row does not displace a valid observation with the same train I
  assert.equal(r.trains[1],train);
  assert.equal(r.recent.size,1);
 });
+
+const {trainStatus}=require('../src/liveApi');
+test('a future row cannot turn into a fresh pin on the next local timer tick',()=>{
+ const future={...train,observedAt:new Date(now+30000).toISOString()};
+ const first=safeSnapshot({mode:'SAMPLE',trains:[future]},null,now);
+ assert.equal(trainStatus(first.trains[0],now+30001),'unknown');
+ const refreshed=safeSnapshot({mode:'SAMPLE',trains:[future]},first,now+30001);
+ assert.equal(trainStatus(refreshed.trains[0],now+30001),'fresh');
+});
+test('impossible dates are not silently normalized to fresh observations',()=>{
+ const at=Date.parse('2026-03-01T00:00:00Z');
+ for(const observedAt of ['2026-02-29T00:00:00Z','2026-02-28T24:00:00Z','2026-02-29T09:00:00+09:00']){
+  const row={...train,observedAt};
+  const s=safeSnapshot({mode:'LIVE',trains:[row]},null,at);
+  assert.equal(trainStatus(s.trains[0],at),'unknown');
+  assert.equal(s.recent.size,0);
+  assert.equal(seoulStamp(s.trains[0].observedAt),'시각 미확인');
+ }
+ const leap={...train,observedAt:'2028-02-29T09:00:00.123+09:00'};
+ assert.equal(trainStatus(leap,Date.parse('2028-02-29T00:00:01Z')),'fresh');
+});
+test('switching data sources preserves both observation windows without conflating train IDs',()=>{
+ for(const [a,b] of [['SAMPLE','LIVE'],['LIVE','SAMPLE']]){
+  const first=safeSnapshot({mode:a,trains:[train]},null,now);
+  const other=safeSnapshot({mode:b,trains:[{...train,station:'삼성'}]},first,now);
+  assert.equal(other.trains[0].fresh,true);
+  const old={...train,observedAt:new Date(now-55000).toISOString(),station:'역삼'};
+  const third=safeSnapshot({mode:a,trains:[old]},other,now);
+  assert.equal(third.trains[0].fresh,false);
+  assert.equal(safeSnapshot({mode:b,trains:[]},third,now+60001).recent.size,0);
+ }
+});
+test('an unrecognized state does not enable a fresh train action',()=>{
+ const snapshot=safeSnapshot({mode:'SAMPLE',trains:[{...train,state:'UNRECOGNIZED'}]},null,now);
+ assert.equal(trainStatus(snapshot.trains[0],now),'unknown');
+});

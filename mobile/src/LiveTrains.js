@@ -114,7 +114,8 @@ export default function LiveTrains({initialStation,onReveal}) {
       <Text accessibilityLiveRegion="polite" style={styles.label}>{connectionLoading?'저장된 연결을 읽는 중입니다.':connection?'연결이 저장되었습니다. 저장된 주소와 API 키로 조회합니다.':'연결이 저장되지 않았습니다. 서버 주소와 API 키를 입력하고 저장해 주세요.'}</Text>
       <Action styles={styles} title={loading?'조회 중…':'2호선 열차 조회'} disabled={loading||locked||!connection} onPress={refresh}/>
       {loading&&<ActivityIndicator color={c.accent} accessibilityLabel="열차 조회 중"/>}
-      {!!error&&<Text accessibilityRole="alert" style={styles.error}>{error}</Text>}
+      {/* The board announces the same message once. Keep a readable local copy here. */}
+      {!!error&&<Text style={styles.error}>{error}</Text>}
     </View>
     {result&&<View style={styles.results}>
       <Text accessibilityRole="header" style={styles.bold}>{result.mode==='SAMPLE'?'서울시 공개 샘플 · 최대 5건 · 서버↔서울 API 평문 전송':'서울시 실시간 데이터 · 서버 제공'}</Text>

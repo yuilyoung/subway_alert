@@ -94,6 +94,13 @@ function searchKey(value) {
   return String(value??'').toLowerCase().replace(/\s+/g,'').replace(/[.·ㆍ]/g,'/');
 }
 
+// Equality for typed station pairs is exact. Substring suggestions such as
+// 강남 and 강남구청 must not collapse into the same station.
+function stationKey(input) {
+  const name=searchKey(input).replace(/역$/,'');
+  return names.get(name)?.id || name;
+}
+
 function searchStations(query='') {
   const key = searchKey(query);
   if (!key) return LINE_STATIONS.slice();
@@ -156,4 +163,4 @@ function lineObservations(trains=[],now=Date.now(),query='') {
   return {stations,unplaced};
 }
 
-module.exports = {LINE_STATIONS,STATION_LINE_SOURCE,searchStations,lineObservations};
+module.exports = {LINE_STATIONS,STATION_LINE_SOURCE,searchStations,stationKey,lineObservations};

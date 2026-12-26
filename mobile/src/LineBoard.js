@@ -200,7 +200,7 @@ function Observation({c,row,history,now,focused,onPick}){
   accessibilityState={{disabled:history,selected:focused}} onPress={()=>onPick(t)}
   style={[b.observation,{borderColor:focused?c.accent:c.edge,backgroundColor:focused?c.tint:c.paper}]}>
   <Text style={[b.strong,{color:c.ink}]}>{focused?(info.valid?'관심 · ':'선택 · '):''}{info.way} {t.trainId}편 · {info.state}</Text>
-  <Label c={c} warn={!info.valid}>{info.label} · {info.stamp} 서울</Label>
+  <Label c={c} warn={!info.valid}>{info.label}{info.stamp==='시각 미확인'?'':' · '+info.stamp+' 서울'}</Label>
   {!!info.next&&<Label c={c}>본선 기준 다음 역 · {info.next}</Label>}
  </TouchableOpacity>;
 }

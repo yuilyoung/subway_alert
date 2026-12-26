@@ -1,4 +1,5 @@
 const {validateServerUrl,trainStatus}=require('./liveApi');
+const {stationKey}=require('./lineObservations');
 const {validateAccessToken,requestJson}=require('./apiAccess');
 const UUID4=/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const SECRET=/^[0-9a-f]{64}$/;
@@ -8,7 +9,7 @@ function clean(value,limit){return typeof value==='string' && value.trim().lengt
 function station(value){return typeof value==='string' && clean(value.trim(),40)}
 function validateSelection(train,previousStation,destinationStation,now=Date.now()){
   if(!train || train.lineId!=='2' || !['INNER','OUTER'].includes(train.direction) || !clean(train.trainId,64) || train.express!==false || !validTime(train.observedAt) || trainStatus(train,now)!=='fresh') throw new Error('최근 수신된 일반 열차를 다시 선택해 주세요.');
-  if(!station(previousStation)||!station(destinationStation)||previousStation.trim()===destinationStation.trim()) throw new Error('서로 다른 이전역과 도착역을 입력해 주세요.');
+  if(!station(previousStation)||!station(destinationStation)||!stationKey(previousStation)||!stationKey(destinationStation)||stationKey(previousStation)===stationKey(destinationStation)) throw new Error('서로 다른 이전역과 도착역을 입력해 주세요.');
 }
 function validateFcmToken(fcmToken){if(!clean(fcmToken,4096))throw new Error('Android FCM 등록 토큰이 없습니다. Firebase 설정을 확인하세요.');}
 // This is an optional server snapshot. Never let malformed diagnostics prevent

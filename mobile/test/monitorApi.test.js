@@ -145,3 +145,8 @@ test('registration rejects invalid client identities and oversize train identifi
  for(const override of [{id:ID.toUpperCase()},{id:'c9ee7169-01cf-1e7e-bc6b-cbd706b3f362'},{sessionToken:SECRET.toUpperCase()},{sessionToken:'ab'.repeat(31)},{train:{...train,trainId:'x'.repeat(65)}}])await assert.rejects(()=>startMonitor('https://example.com',{...options,...override},false,fetch,now));
  assert.equal(calls,0);
 });
+test('station spelling must not disguise the same origin and destination',()=>{
+ for(const pair of [['선릉','선릉역'],['선릉 역','선릉'],['교대','교대(법원·검찰청)역'],['220','선릉']])
+  assert.throws(()=>validateSelection(train,pair[0],pair[1],now),/서로 다른/);
+ assert.doesNotThrow(()=>validateSelection(train,'선릉역','삼성역',now));
+});

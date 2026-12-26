@@ -1,5 +1,5 @@
 // Presentation state only. No movement, device location, registration or provider calls.
-const {trainStatus}=require('./liveApi');
+const {trainStatus,observationTime}=require('./liveApi');
 const WAY={INNER:'내선',OUTER:'외선',UP:'상행',DOWN:'하행'};
 const MOTION={ENTERING:'진입',ARRIVED:'도착',DEPARTED:'출발',PREVIOUS_DEPARTED:'전역 출발'};
 function seoulStamp(value){
@@ -44,11 +44,11 @@ function describe(row,now,history=false){
 // A number can recur in multiple branches. Keep history strictly in memory and
 // for at most the observation window. Never revive a conflicting or older event.
 function safeSnapshot(result,previous,now){
- const key=t=>JSON.stringify([t.lineId,t.trainId]);
+ const key=t=>JSON.stringify([result.mode,t.lineId,t.trainId]);
  const signature=t=>JSON.stringify([t.direction,t.station,t.state,t.express]);
  const stamp=t=>Date.parse(t.observedAt);
  const latest=new Map();
- if(previous?.mode===result.mode){
+ if(previous){
   for(const [k,v] of previous.recent||[]){
    if(v.at>=now-60000&&v.at<=now+5000)latest.set(k,v);
   }
@@ -61,14 +61,21 @@ function safeSnapshot(result,previous,now){
    seen.add(k);
  }
  const rows=result.trains.map(t=>{
-   if(trainStatus(t,now)!=='fresh')return t;
+   // A local expiry tick or a resumed app must never validate a row that
+   // was untrusted at reception. Only another response can do that.
+   if(trainStatus(t,now)!=='fresh'){
+    if(!Number.isFinite(observationTime(t.observedAt)))return {...t,fresh:false,observedAt:null};
+    return t.fresh===true?{...t,fresh:false}:t;
+   }
+   if(!Object.prototype.hasOwnProperty.call(MOTION,t.state))return {...t,fresh:false};
    const k=key(t),at=stamp(t),sig=signature(t),last=latest.get(k);
    const blocked=duplicate.has(k)||!!(last&&(last.at>at||(last.at===at&&last.sig!==sig)));
    if(!last || at>=last.at)latest.set(k,{at,sig:blocked?null:sig});
    return blocked?{...t,fresh:false}:t;
  });
  // Bound support data independently of the lifetime of this screen.
- while(latest.size>5000)latest.delete(latest.keys().next().value);
+ // Preserve independently keyed SAMPLE and LIVE rows (5,000 per response).
+ while(latest.size>10000)latest.delete(latest.keys().next().value);
  return {...result,trains:rows,recent:latest,receivedAt:now};
 }
 module.exports={seoulStamp,windowOf,shiftStation,identity,describe,safeSnapshot};

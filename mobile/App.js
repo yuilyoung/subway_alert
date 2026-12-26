@@ -138,7 +138,7 @@ function Journey({mode,setMode}){
  const text={color:c.ink},muted={color:c.sub};
  return <SafeAreaView style={[styles.screen,{backgroundColor:c.bg}]}>
   <StatusBar barStyle={dark?'light-content':'dark-content'}/>
-  <ScrollView ref={scroll} keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag"
+  <ScrollView ref={scroll} keyboardShouldPersistTaps="handled" keyboardDismissMode={Platform.OS==='web'?'none':'on-drag'}
    automaticallyAdjustKeyboardInsets contentInsetAdjustmentBehavior="never">
    <View ref={content} collapsable={false} style={styles.content}>
     <View style={styles.header}>

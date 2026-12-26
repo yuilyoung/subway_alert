@@ -20,10 +20,21 @@ function normalizeResponse(payload, requestedAtMs=Date.now()) {
   });
   return {mode:payload.mode,warning:payload.warning || '',trains};
 }
+// Some JS runtimes normalize Feb 29 in a non-leap year to March 1.
+// Validate the local calendar fields before applying the UTC offset.
+function observationTime(value){
+  if(typeof value!=='string'||value.length>35)return NaN;
+  const parts=/^(\d{4})-(\d{2})-(\d{2})T([01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d{1,9})?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/.exec(value);
+  if(!parts)return NaN;
+  const year=Number(parts[1]),month=Number(parts[2]),day=Number(parts[3]);
+  const leap=year%4===0&&(year%100!==0||year%400===0);
+  const days=[31,leap?29:28,31,30,31,30,31,31,30,31,30,31];
+  if(month<1||month>12||day<1||day>days[month-1])return NaN;
+  return Date.parse(value);
+}
 // Legacy retries have a timestamp only. A new network row must also pass the server check.
 function observationStatus(value, now=Date.now(), serverFresh=true, freshUntilMs=Infinity) {
-  if (!value || !/(Z|[+-]\d\d:\d\d)$/.test(value)) return 'unknown';
-  const stamp=Date.parse(value);
+  const stamp=observationTime(value);
   if (!Number.isFinite(stamp) || stamp>now+5000) return 'unknown';
   if (now-stamp>MAX_AGE_MS) return 'stale';
   return serverFresh===true && now<=freshUntilMs ? 'fresh' : 'unknown';
@@ -47,4 +58,4 @@ async function fetchTrains(serverUrl,development=false,fetchImpl,accessToken) {
   const start=Date.now();
   return normalizeResponse(await requestJson(serverUrl,'/api/live/trains?line=2',{},accessToken,development,fetchImpl),start);
 }
-module.exports={validateServerUrl,normalizeResponse,observationStatus,trainStatus,nextObservationExpiry,filterTrains,fetchTrains};
+module.exports={validateServerUrl,normalizeResponse,observationTime,observationStatus,trainStatus,nextObservationExpiry,filterTrains,fetchTrains};
