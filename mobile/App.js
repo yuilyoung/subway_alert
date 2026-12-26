@@ -165,7 +165,7 @@ function Journey({mode,setMode}){
     {!!storageError&&<><Text accessibilityRole="alert" style={[type.body,{color:c.danger}]}>{storageError}</Text>
      <Btn label="저장된 경로 다시 읽기" onPress={()=>run(reload,true)}/></>}
     <View ref={journeyAnchor} collapsable={false} style={styles.header}>
-     <Text style={[type.section,styles.grow,text]} accessibilityRole="header">1. 출발역과 도착역</Text>
+     <Text style={[type.section,styles.grow,text]} accessibilityRole="header">1. 출발 · 도착</Text>
      {ready&&<TouchableOpacity accessibilityRole="button" accessibilityLabel="즐겨찾기로 이동" onPress={()=>jump(favoriteAnchor)} style={styles.shortcut}>
       <Text style={[type.label,{color:c.accent}]}>즐겨찾기 {state.favorites.length}  ›</Text>
      </TouchableOpacity>}

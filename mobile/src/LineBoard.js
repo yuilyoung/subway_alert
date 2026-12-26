@@ -297,7 +297,11 @@ export default function LineBoard({snapshot,history=false,now,loading,error,canR
    <View style={b.wrap}>
     <View style={b.stretch}>
      <Text style={[b.lineLabel,{color:c.headerSub}]}>서울 지하철  /  02</Text>
-     <Text accessibilityRole="header" style={[type.title,{color:c.onHeader,marginTop:space.xs}]}>2호선 노선도</Text>
+     <View accessible accessibilityRole="header" accessibilityLabel="2호선 노선도"
+      style={{flexDirection:'row',flexWrap:'wrap',columnGap:space.sm,marginTop:space.xs}}>
+      <Text style={[type.title,{color:c.onHeader}]}>2호선</Text>
+      <Text style={[type.title,{color:c.onHeader}]}>노선도</Text>
+     </View>
     </View>
     <BoardTrain mode={mode} latest={latest}/>
    </View>
@@ -319,7 +323,7 @@ export default function LineBoard({snapshot,history=false,now,loading,error,canR
     <Text style={[type.label,{color:c.ink}]}>역·열차 찾기</Text>
     <TextInput {...search.input} ref={searchInput} accessibilityLabel="노선도 역명, 역번호 또는 열차번호 검색"
      style={[b.input,{borderColor:c.outline,color:c.ink,backgroundColor:c.soft}]}
-     value={query} maxLength={100} onChangeText={v=>{setQuery(v);setShown(6);}} placeholder="역명 · 역번호 · 열차번호 검색" placeholderTextColor={c.sub}/>
+     value={query} maxLength={100} onChangeText={v=>{setQuery(v);setShown(6);}} placeholder="역명 · 역번호 · 열차번호" placeholderTextColor={c.sub}/>
    </View>
    {searching?<View style={b.block}>
     <View style={b.wrap}>
