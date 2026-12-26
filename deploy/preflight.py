@@ -170,7 +170,7 @@ def audit():
             and includes(active(read_public('.github/workflows/ci.yml')),
                          'workflow_dispatch:\n    inputs:\n      firebase_android:',
                          'type: boolean\n        default: false',
-                         "if: github.event_name == 'workflow_dispatch' && inputs.firebase_android\n"
+                         "if: github.event_name == 'workflow_dispatch' && inputs.firebase_android && github.ref == 'refs/heads/main'\n"
                          "        env:\n          FIREBASE_ANDROID_CONFIG_BASE64: "
                          "${{ secrets.FIREBASE_ANDROID_CONFIG_BASE64 }}")),
     }

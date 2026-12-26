@@ -58,17 +58,7 @@ adb reverse tcp:18080 tcp:18080
 
 Metro를 실행해 둔 상태로 앱의 서버 주소에 `http://127.0.0.1:18080`을 입력합니다.
 
-**독립 ARM64 APK**를 쓸 때는 기기가 신뢰하는 인증서가 있는 기존 HTTPS origin을 이 백엔드로 연결해야 합니다. Mac에 GitHub CLI(`gh`)로 로그인한 뒤, 아래 명령으로 Android 클라이언트 파일을 검증해 repository Actions secret에 등록하고 수동 빌드를 실행할 수 있습니다. `main`에 `firebase_android` 입력이 포함된 CI가 있어야 합니다.
-
-```sh
-android_json='/실제/경로/Android/google-services.json'
-repo='yuilyoung/subway_alert'
-gh auth status && python3 -c 'import base64, pathlib, sys; from deploy.prepare_android_firebase import client_config; client_config(base64.b64encode(pathlib.Path(sys.argv[1]).read_bytes()).decode("ascii"))' "$android_json" && \
-  base64 -i "$android_json" | gh secret set FIREBASE_ANDROID_CONFIG_BASE64 --repo "$repo" && \
-  gh workflow run ci.yml --repo "$repo" --ref main -f firebase_android=true
-```
-
-GitHub Actions의 해당 CI 실행에서 `subway-alert-firebase-test-arm64-<run_number>` Artifact를 내려받아 압축을 풀고 기기에 APK를 설치합니다. 이 secret에는 `com.yuilyoung.subwayalert`용 Android 클라이언트 설정만 올립니다. 서버 서비스 계정과 서울 키는 Mac에 둡니다. [Android 빌드 안내](../mobile/README.md)
+**독립 ARM64 APK**의 시험에는 기기가 신뢰하는 기존 HTTPS origin과 승인된 시험 전용 설정이 필요합니다. [Actions 검증](../mobile/README.md)은 일반 시험 APK만 저장합니다. FCM 수신 시험에는 지정 기기와 수신 동의, 별도로 승인된 동일 Firebase 시험 프로젝트의 클라이언트 설정으로 앞 단계의 로컬 Android 빌드를 사용합니다. 비공개인 새 빌드 사본에서 같은 설정을 사용해 `android` 디렉터리의 `./gradlew :app:assembleRelease -PreactNativeArchitectures=arm64-v8a`를 실행하고 기기용 파일을 내부에서만 취급하세요. 별도 승인 전에는 실제 송수신이나 LIVE 조회를 진행하지 않습니다.
 
 1. 앱의 서버 연결 화면에 해당 빌드의 origin과 `device.env`의 참가자용 키 하나를 저장하고 Android 알림 권한을 허용합니다. **2호선 열차 조회**를 눌러 **서울시 공개 샘플** 표시(`SAMPLE`)에서 정보 시각이 최근 60초 이내인 일반 열차를 선택하고 서로 다른 직전역·목적지를 입력해 시험 감시를 시작합니다. 최신 일반 열차가 없으면 잠시 후 조회하세요.
 2. **시험 알림 보내기**를 누른 뒤 앱의 **FCM 서버가 전송 요청을 수락함** 표시(`FCM_ACCEPTED`)와 휴대폰의 실제 알림 표시 시각을 각각 확인합니다. `UNAVAILABLE`이면 서버 파일과 프로젝트 설정을, `FAILED`이면 해당 프로젝트의 FCM 전송 권한과 기기 등록 상태를 확인합니다. 시험 종료 후 **시험 감시 종료**를 누릅니다.

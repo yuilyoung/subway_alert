@@ -41,17 +41,11 @@ Metro 개발 모드(`__DEV__`가 true)에서는 에뮬레이터에서 PC 서버�
 
 실키 LIVE 조회는 한 요청에 최대 5페이지입니다. 직접 조회 240회와 별도로 [실키 요청 예산](../server/README.md#live-page-budget)을 서울 날짜 기준 프로세스당 하루 1,000페이지로 제한합니다.
 
-### GitHub Actions에서 Firebase 시험 APK 만들기
+### GitHub Actions의 일반 APK와 Firebase 검증
 
-Firebase 콘솔에서 Android 패키지 `com.yuilyoung.subwayalert`용 `google-services.json`을 내려받습니다. Windows PowerShell에서 아래 명령을 실행하면 파일의 Base64 값을 화면에 표시하지 않고 해당 저장소의 Actions secret `FIREBASE_ANDROID_CONFIG_BASE64`에 저장합니다. GitHub CLI로 로그인하고 파일 경로를 실제 경로로 바꿔 주세요.
+[워크플로와 승인 기준](../docs/ci-release.md)을 확인하세요. 이 변경을 반영한 실행에서 일반 시험용 APK는 `proof-apk-<run_id>-<run_attempt>`의 `internal.apk`입니다. 적절한 시험 단말에서만 설치하세요. 카메라나 위치 등 새 권한을 부여할 필요 없이 2호선 노선도에 진입할 수 있습니다. 디버그 서명이며 Firebase 클라이언트 설정이 없습니다.
 
-```powershell
-[Convert]::ToBase64String([IO.File]::ReadAllBytes('C:\Firebase\google-services.json')) | gh secret set FIREBASE_ANDROID_CONFIG_BASE64 --repo yuilyoung/subway_alert
-```
-
-GitHub의 **Actions → CI → Run workflow**에서 검토한 브랜치를 고르고 **Include Firebase Android client configuration in the internal test APK**를 선택합니다. 해당 패키지의 Firebase 프로젝트 번호·ID, Android 앱 ID, 클라이언트 API 키만 APK에 포함되며 앱을 받은 사람이 이 값을 확인할 수 있습니다. 서버 서비스 계정 JSON과 서울 API 키는 서버에서만 관리합니다. 입력이 없거나 패키지·형식이 맞지 않으면 Firebase 빌드가 실패합니다.
-
-완료 후 `subway-alert-firebase-test-arm64-<run_number>` 아티팩트에서 APK를 받습니다. 자동 push·PR 빌드와 옵션을 끈 수동 빌드는 기존 `subway-alert-test-arm64-<run_number>`를 생성합니다. 두 빌드 모두 내부 시험용 Debug 서명 APK입니다. 실제 FCM 수신 확인에는 같은 프로젝트의 서버 자격 증명, 앱에서 접근 가능한 HTTPS 서버, 알림 권한을 허용한 Android 기기가 필요합니다.
+담당자가 승인한 시험에만 main의 **Actions → CI → Run workflow**에서 `firebase_android`를 선택합니다. 이 경로는 저장소의 승인된 Android 클라이언트 설정 참조 `FIREBASE_ANDROID_CONFIG_BASE64`가 필요하며 서버 비밀을 사용하지 않습니다. 설정 형식이나 패키지가 맞지 않으면 실패합니다. 추가 APK의 내장 리소스를 실행기에서 검사하며 Firebase가 들어간 APK는 공개 아티팩트로 올리지 않습니다. 기기 수신은 [별도 절차](../docs/device-test.md)로 확인합니다.
 
 ### 시험 감시에 쓸 수 있는 정보
 
