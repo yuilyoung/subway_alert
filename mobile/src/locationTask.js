@@ -1,7 +1,6 @@
 const stations = require('./stations');
-const {findRoute, distanceMeters, matchesSchedule, shouldAlert, usableLocation} = require('./domain');
-const {suggestionKey} = require('./storage');
-const byId = id => stations.find(s => s.id === id);
+const {findRoute, distanceMeters, shouldAlert, usableLocation} = require('./domain');
+const {createCommuteSuggester}=require('./commuteSuggestions');
 
 const LOCATION_CHANNEL = 'default';
 function scheduleLocationNotification(notifications, title, body) {
@@ -21,20 +20,7 @@ function createLocationTask({storage, store, notify, stopMonitoring, now = Date.
     return result;
   }
 
-  async function suggestCommute(state, point) {
-    const date = new Date(point.timestamp);
-    const today = date.toLocaleDateString('en-CA');
-    const favorite = state.favorites?.find(f =>
-      f.enabled && matchesSchedule(f.schedule, date) && byId(f.from) && byId(f.to) &&
-      distanceMeters(byId(f.from), point) <= 180);
-    if (!favorite) return;
-    const key = suggestionKey(favorite.id);
-    if (await storage.getItem(key) === today) return;
-    const latest = await store.readState();
-    if (latest.active || !latest.automation || !latest.favorites?.some(f => f.id === favorite.id && f.enabled)) return;
-    await notify('출퇴근 경로 확인 (데모)', `${byId(favorite.from).name} → ${byId(favorite.to).name}. 앱에서 탑승과 방향을 확인한 뒤 감시를 시작하세요.`);
-    await storage.setItem(key, today);
-  }
+  const suggestCommute=createCommuteSuggester({store,storage,stations,notify,now:()=>new Date(now())});
 
   async function stopIfIdle() {
     const latest = await store.readState();
@@ -52,7 +38,7 @@ function createLocationTask({storage, store, notify, stopMonitoring, now = Date.
     const state = await store.readState();
     const trip = state.active;
     if (!trip) {
-      if (state.automation) await suggestCommute(state, points[points.length-1]);
+      if (state.automation) await suggestCommute(points[points.length-1]);
       else await stopIfIdle();
       return;
     }

@@ -2,15 +2,16 @@ import React, {useEffect, useRef, useState} from 'react';
 import {Alert, AppState, SafeAreaView, ScrollView, StyleSheet, Text, TextInput, TouchableOpacity, View} from 'react-native';
 import * as Notifications from 'expo-notifications';
 import LiveTrains from './src/LiveTrains';
+import FavoritePanel from './src/FavoritePanel';
 import {readState,updateState,runMonitoringOperation,notify,disableMonitoring,requestNotificationPermissions} from './src/background';
 const stations=require('./src/stations');
-const {addFavorite,findRoute}=require('./src/domain');
+const {findRoute}=require('./src/domain');
 Notifications.setNotificationHandler({handleNotification:async()=>({shouldShowBanner:true,shouldShowList:true,shouldPlaySound:true,shouldSetBadge:false})});
 const defaults={favorites:[],automation:false,active:null};
 const name=id=>stations.find(s=>s.id===id)?.name || '역 선택';
 function Btn({label,onPress,secondary,disabled}) {return <TouchableOpacity disabled={disabled} onPress={onPress} style={[styles.button,secondary&&styles.secondary]}><Text style={[styles.buttonText,secondary&&styles.secondaryText]}>{label}</Text></TouchableOpacity>}
 export default function App(){
- const [state,setState]=useState(defaults), [from,setFrom]=useState(''),[to,setTo]=useState(''),[query,setQuery]=useState(''),[select,setSelect]=useState('from'),[start,setStart]=useState('07:00'),[end,setEnd]=useState('09:00'),[ready,setReady]=useState(false),[busy,setBusy]=useState(false);
+ const [state,setState]=useState(defaults), [from,setFrom]=useState(''),[to,setTo]=useState(''),[query,setQuery]=useState(''),[select,setSelect]=useState('from'),[ready,setReady]=useState(false),[busy,setBusy]=useState(false);
  const route=findRoute(stations,from,to);
  const actionLock=useRef(false);
  const [storageError,setStorageError]=useState('');
@@ -49,13 +50,12 @@ export default function App(){
   try{await update(s=>({...s,active:null,automation:false}));}
   finally{await disableMonitoring();}
  },true)}
- async function saveFavorite(){return run(async()=>{validate();if(!/^([01]\d|2[0-3]):[0-5]\d$/.test(start)||!/^([01]\d|2[0-3]):[0-5]\d$/.test(end)||start===end)throw Error('시간은 HH:MM 형식이며 시작과 종료가 달라야 합니다.');await update(s=>({...s,favorites:addFavorite(s.favorites,{id:String(Date.now()),from,to,enabled:true,schedule:{days:[1,2,3,4,5],start,end}})}));})}
  async function toggleAuto(){return run(async()=>{
   const next=await update(s=>{
    if(!s.automation&&!s.favorites.some(f=>f.enabled))throw Error('자동 감지를 사용할 즐겨찾기를 먼저 등록하세요.');
    return {...s,automation:!s.automation};
   });
-  if(next.automation)Alert.alert('출퇴근 감시 시작 (데모)','사용자가 앱을 연 상태에서 서비스가 시작됩니다. 지정한 평일 시간에 출발역 근처를 감지하면 자동 탑승 확인 알림을 보냅니다. 앱에서 직접 감시를 시작해야 합니다.');
+  if(next.automation)Alert.alert('출퇴근 감시 시작 (데모)','사용자가 앱을 연 상태에서 서비스가 시작됩니다. 지정한 요일과 시간에 출발역 근처를 감지하면 자동 탑승 확인 알림을 보냅니다. 앱에서 직접 감시를 시작해야 합니다.');
  })}
 
  return <SafeAreaView style={styles.screen}><ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
@@ -69,10 +69,9 @@ export default function App(){
  {route&&<Text style={styles.info}>{route.from.name} → {route.to.name} · {route.count}정거장 · 이전 역 {route.previous.name}</Text>}
  <View style={styles.row}><Btn label="감시 시작" disabled={!ready||busy} onPress={begin}/><Btn secondary label="전체 감시 중지" disabled={busy} onPress={stop}/></View>
  <Text style={styles.status}>{state.active?`감시 중: ${name(state.active.from)} → ${name(state.active.to)}`:'현재 진행 중인 경로 없음'}</Text>
- <Text style={styles.heading}>2. 출퇴근 즐겨찾기 ({state.favorites.length}/5)</Text>
- <Text>평일 자동 감지 시간 (기기 현지 시간)</Text><View style={styles.row}><TextInput style={[styles.input,styles.time]} value={start} onChangeText={setStart} placeholder="07:00"/><Text>~</Text><TextInput style={[styles.input,styles.time]} value={end} onChangeText={setEnd} placeholder="09:00"/></View>
- <Btn secondary label="선택 경로 즐겨찾기에 추가" onPress={saveFavorite}/>
- {state.favorites.map(f=><View key={f.id} style={styles.card}><Text style={styles.bold}>{name(f.from)} → {name(f.to)}</Text><Text>평일 {f.schedule.start}–{f.schedule.end} · {f.enabled?'자동 감지 사용':'자동 감지 꺼짐'}</Text><View style={styles.row}><Btn secondary label="선택" onPress={()=>{setFrom(f.from);setTo(f.to)}}/><Btn secondary label={f.enabled?'자동 끄기':'자동 켜기'} onPress={()=>run(()=>update(s=>({...s,favorites:s.favorites.map(x=>x.id===f.id?{...x,enabled:!x.enabled}:x)})))}/><Btn secondary label="삭제" onPress={()=>run(()=>update(s=>({...s,favorites:s.favorites.filter(x=>x.id!==f.id)})))}/></View></View>)}
+ <FavoritePanel favorites={state.favorites} route={route} disabled={!ready||busy} run={run}
+   onSelect={f=>{setFrom(f.from);setTo(f.to)}} onUpdate={update} readState={readState}
+   writeState={draft=>update(current=>({...current,favorites:draft.favorites}))}/>
  <Btn label={state.automation?'출퇴근 감지 알림 끄기':'출퇴근 감지 알림 켜기'} onPress={toggleAuto}/><Text style={styles.small}>앱에서 감시를 켜야 작동하며 상시 위치 알림이 표시됩니다. 재부팅·강제 종료·절전 정책 및 위치 신호에 따라 중단되거나 지연될 수 있습니다.</Text>
  <Text style={styles.heading}>3. 역 안내</Text>
  {[{id:from,label:'출발'},{id:to,label:'도착'}].filter(x=>x.id).map(({id,label})=><View key={label+id} style={styles.card}><Text style={styles.bold}>{label} · {name(id)}</Text><Text>빠른 환승 · 화장실 · 편의시설 · 개찰구 · 출구: 확인된 정보 없음</Text></View>)}

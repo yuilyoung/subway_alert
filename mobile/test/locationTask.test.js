@@ -39,14 +39,14 @@ test('a native trip notification failure keeps the trip available for a later fi
  assert.equal((await store.readState()).active,null);
 });
 
-test('commute suggestions reject undated fixes and retry after a failed notification', async () => {
+test('commute suggestions reject undated fixes and keep the occurrence consumed after OS rejection', async () => {
  let attempts=0;
  const {task}=await setup({automation:true,favorites:[favorite]},async()=>{if(++attempts===1)throw Error('unavailable');});
  await task([{coords:outside.coords}]);
  assert.equal(attempts,0);
  await assert.rejects(()=>task([outside]),/unavailable/);
  await Promise.all([task([outside]),task([outside])]);
- assert.equal(attempts,2);
+ assert.equal(attempts,1);
 });
 
 test('a fix captured before route start or before the latest processed fix cannot arm the trip', async () => {
