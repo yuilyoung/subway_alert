@@ -36,4 +36,26 @@ class MonitorStoreConfigurationTest {
       .withProperty("MONITOR_DB_USER","private-user").withProperty("MONITOR_DB_PASSWORD","private-password");
     assertThrows(IllegalStateException.class,()->configuration.monitorReceiptStore(environment));
   }
+  @Test void managedDatabaseRequiresVerifyFullAndRejectsTransactionPort() {
+    assertTrue(MonitorStoreConfiguration.validManagedDatabaseUrl("jdbc:postgresql://db.example:5432/postgres?sslmode=verify-full"));
+    for (String url : new String[]{
+      "jdbc:postgresql://db.example/postgres",
+      "jdbc:postgresql://db.example/postgres?sslmode=require",
+      "jdbc:postgresql://db.example:6543/postgres?sslmode=verify-full",
+      "jdbc:postgresql://db.example/postgres?sslmode=verify-full&sslfactory=Unsafe"
+    }) assertFalse(MonitorStoreConfiguration.validManagedDatabaseUrl(url), url);
+  }
+
+  @Test void managedDatabaseRejectsAdminAndRequiresExplicitTrust() {
+    assertTrue(MonitorStoreConfiguration.validManagedRole("subway_receipt_runtime"));
+    assertTrue(MonitorStoreConfiguration.validManagedRole("subway_receipt_runtime.abcdefghijklmnopqrst"));
+    assertFalse(MonitorStoreConfiguration.validManagedRole("postgres"));
+    assertFalse(MonitorStoreConfiguration.validManagedRole("postgres.abcdefghijklmnopqrst"));
+    var environment = new MockEnvironment().withProperty("MONITOR_STORE", "postgres-managed")
+      .withProperty("MONITOR_DB_URL", "jdbc:postgresql://db.example/postgres?sslmode=verify-full")
+      .withProperty("MONITOR_DB_USER", "subway_receipt_runtime").withProperty("MONITOR_DB_PASSWORD", "test");
+    var failure = assertThrows(IllegalStateException.class, () -> configuration.monitorReceiptStore(environment));
+    assertEquals("Invalid managed monitor store configuration", failure.getMessage());
+  }
+
 }
