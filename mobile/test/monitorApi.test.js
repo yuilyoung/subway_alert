@@ -119,6 +119,24 @@ test('confirmed registration submits to its original origin after notification p
  assert.equal(calls,1);assert.equal(result.fcmToken,'native-token');assert.equal(result.created.server,'https://old.example');
 });
 
+test('a sample that expires during the permission prompt does not request a push token',async()=>{
+ const {startConfirmedMonitor}=require('../src/monitorApi');
+ const confirmed={server:'https://old.example',accessToken:KEY};
+ const observedAt=Date.parse(train.observedAt);
+ let time=observedAt+59000,tokens=0,requests=0;
+ const getToken=async check=>{
+  time=observedAt+61000;
+  check();
+  tokens++;
+  return 'native-token';
+ };
+ await assert.rejects(()=>startConfirmedMonitor(confirmed,()=>confirmed,
+  {train,previousStation:'선릉',destinationStation:'삼성'},getToken,false,
+  async()=>{requests++;},()=>time),/다시 선택/);
+ assert.equal(tokens,0);
+ assert.equal(requests,0);
+});
+
 
 test('registration rejects mismatched identity, unknown states and malformed expiry without hiding a conflict',async()=>{
  const options={...identity,train,previousStation:'선릉',destinationStation:'삼성',fcmToken:'native-token',accessToken:KEY};

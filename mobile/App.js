@@ -60,6 +60,7 @@ function Journey({mode,setMode}){
  async function showState(saved){
   const displayed={...defaults,...saved};
   let message='';
+  let confirmed=false;
   if(displayed.active||displayed.automation){
    try {
     const registered=await Location.hasStartedLocationUpdatesAsync(TASK);
@@ -74,11 +75,15 @@ function Journey({mode,setMode}){
       if(!Number.isInteger(channel?.importance)||channel.importance<=Notifications.AndroidImportance.NONE)
        message='알림 채널 꺼짐 또는 미확인 · Android 설정에서 위치 데모 알림을 확인하세요.';
      }
-     if(!message)message='GPS 요청 등록됨 · 실제 위치 수신과 탑승 여부는 확인되지 않습니다.';
+     if(!message){
+      confirmed=true;
+      message='GPS 요청 등록됨 · 실제 위치 수신과 탑승 여부는 확인되지 않습니다.';
+     }
     }
    }catch(_){message='위치 등록 상태 미확인 · 권한과 기기 설정을 확인하세요.';}
   }
   setState(displayed);setLocationStatus(message);
+  return confirmed;
  }
  async function reload(){
   try {
@@ -92,7 +97,10 @@ function Journey({mode,setMode}){
   const notice=Notifications.addNotificationReceivedListener?.(()=>runMonitoringOperation(reload));
   return ()=>{sub.remove();notice?.remove();};
  },[]);
- async function update(fn){const next=await updateState(s=>fn({...defaults,...s}));await showState(next);return next;}
+ async function update(fn){
+  const next=await updateState(s=>fn({...defaults,...s}));
+  return {next,confirmed:await showState(next)};
+ }
  async function run(fn,allowUnready=false){
   if((!ready&&!allowUnready)||actionLock.current)return;
   actionLock.current=true;setBusy(true);
@@ -106,22 +114,23 @@ function Journey({mode,setMode}){
   if(route.count===1){
    await requestNotificationPermissions();
    await notify();
-   await update(s=>({...s,active:null}));
-   Alert.alert('한 정거장 경로','출발역이 이미 도착역의 이전 역입니다. 감시를 종료하고 데모 알림을 표시합니다.'); return;
+   const {next}=await update(s=>({...s,active:null}));
+   Alert.alert('한 정거장 경로',next.automation?'이번 경로의 데모 알림을 요청했습니다. 출퇴근 감지는 계속 켜져 있습니다.':
+    '이번 경로의 데모 알림을 요청했습니다. 앱에서 새로운 경로를 확인할 수 있습니다.'); return;
   }
-  await update(s=>({...s,active:{id:`${Date.now()}-${Math.random()}`,startedAt:Date.now(),from,to}}));
-  Alert.alert('감시 시작 (데모)','상태 표시줄의 위치 서비스 알림을 유지합니다. GPS와 샘플 좌표가 실제 열차를 확인하지 못하므로 실제 하차에 의존하지 마세요.');
+  const {confirmed}=await update(s=>({...s,active:{id:`${Date.now()}-${Math.random()}`,startedAt:Date.now(),from,to}}));
+  if(confirmed)Alert.alert('감시 시작 (데모)','상태 표시줄의 위치 서비스 알림을 유지합니다. GPS와 샘플 좌표가 실제 열차를 확인하지 못하므로 실제 하차에 의존하지 마세요.');
  })}
  async function stop(){return run(async()=>{
   try{await update(s=>({...s,active:null,automation:false}));}
   finally{await disableMonitoring();}
  },true)}
  async function toggleAuto(){return run(async()=>{
-  const next=await update(s=>{
+  const {next,confirmed}=await update(s=>{
    if(!s.automation&&!s.favorites.some(f=>f.enabled))throw Error('자동 감지를 사용할 즐겨찾기를 먼저 등록하세요.');
    return {...s,automation:!s.automation};
   });
-  if(next.automation)Alert.alert('출퇴근 감시 시작 (데모)','사용자가 앱을 연 상태에서 서비스가 시작됩니다. 지정한 요일과 시간에 출발역 근처를 감지하면 자동 탑승 확인 알림을 보냅니다. 앱에서 직접 감시를 시작해야 합니다.');
+  if(next.automation&&confirmed)Alert.alert('출퇴근 감시 시작 (데모)','사용자가 앱을 연 상태에서 서비스가 시작됩니다. 지정한 요일과 시간에 출발역 근처를 감지하면 자동 탑승 확인 알림을 보냅니다. 앱에서 직접 감시를 시작해야 합니다.');
  })}
 
  const matches=stations.filter(s=>s.name.includes(query.trim()));
@@ -203,7 +212,7 @@ function Journey({mode,setMode}){
      <Btn label="감시 시작" hint="열차 조회와 연결되지 않은 GPS 위치 데모" disabled={!route||!ready||busy} onPress={begin}/>
      <Btn secondary label="위치·출퇴근 감시 중지" disabled={busy} onPress={stop}/>
      <Text style={[type.body,text]} accessibilityLiveRegion="polite">{!ready?(storageError?'저장된 경로 확인 불가':'저장한 경로를 읽고 있습니다…'):state.active?'저장한 경로 · '+name(state.active.from)+' → '+name(state.active.to):'현재 진행 중인 경로 없음'}</Text>
-     {!!locationStatus&&<><Text accessibilityLiveRegion="polite" style={[type.small,{color:c.warning}]}>{locationStatus}</Text>
+     {ready&&!!locationStatus&&<><Text accessibilityLiveRegion="polite" style={[type.small,{color:c.warning}]}>{locationStatus}</Text>
       <Btn secondary disabled={busy} label="위치 등록 상태 새로고침" onPress={()=>run(reload,true)}/></>}
      <Text style={[type.small,muted]}>열차 조회와 위치 데모는 별개입니다. 서버 시험은 아래 ‘시험 감시 종료’로 중지하세요.</Text>
     </View>

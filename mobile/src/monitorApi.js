@@ -84,11 +84,13 @@ async function startConfirmedMonitor(confirmed,getCurrentConnection,selection,de
  function verifyConnection(){
   if(!confirmed||getCurrentConnection()!==confirmed)throw new Error('연결 정보가 바뀌었습니다. 서버 주소와 접근 키를 저장하고 열차를 다시 선택해 주세요.');
  }
- verifyConnection();
- validateSelection(selection.train,selection.previousStation,selection.destinationStation,now());
- const fcmToken=await deviceToken();
- verifyConnection();
- validateSelection(selection.train,selection.previousStation,selection.destinationStation,now());
+ function verifySelection(){
+  verifyConnection();
+  validateSelection(selection.train,selection.previousStation,selection.destinationStation,now());
+ }
+ verifySelection();
+ const fcmToken=await deviceToken(verifySelection);
+ verifySelection();
  validateFcmToken(fcmToken);
  if(typeof prepareRegistration!=='function')throw new Error('감시 복구 정보를 먼저 안전하게 저장해야 합니다.');
  const identity=await prepareRegistration({train:selection.train,previousStation:selection.previousStation,destinationStation:selection.destinationStation,fcmToken},confirmed);

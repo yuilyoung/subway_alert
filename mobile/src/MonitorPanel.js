@@ -45,7 +45,7 @@ function SampleCheck({check,earliestCheck,styles}){
   {!!automaticLabels[check.automatic]&&<Text style={styles.warning}>{automaticLabels[check.automatic]}</Text>}
  </>;
 }
-async function deviceToken(){
+async function deviceToken(verifySelection){
  if(Platform.OS!=='android')throw new Error('Android 기기에서만 FCM 시험을 지원합니다.');
  await Notifications.setNotificationChannelAsync('subway-alerts',{name:'시험 알림',importance:Notifications.AndroidImportance.HIGH,vibrationPattern:[0,500,250,500],lockscreenVisibility:Notifications.AndroidNotificationVisibility.PRIVATE});
  let permission=await Notifications.getPermissionsAsync();
@@ -56,6 +56,7 @@ async function deviceToken(){
   if(!channel || !Number.isInteger(channel.importance) || channel.importance<=Notifications.AndroidImportance.NONE)
    throw new Error('Android 설정에서 시험 알림 채널을 확인한 후 다시 시도하세요.');
  }
+ verifySelection();
  try {
   const value=await Notifications.getDevicePushTokenAsync();
   if(value?.type!=='android'||typeof value.data!=='string'||!value.data.trim())throw new Error('invalid');
@@ -141,7 +142,10 @@ export default function MonitorPanel({connection,train,sourceMode}){
   catch(e){setFormError(e.message);return;}
   latestEvent.current=null;setView(null);
   try{
-   const {created,fcmToken:token}=await flow.start(confirmedConnection,()=>connectionRef.current,{train,previousStation:previous,destinationStation:destination},async()=>{const value=await deviceToken();tokenRef.current=value;return value;});
+   const {created,fcmToken:token}=await flow.start(confirmedConnection,()=>connectionRef.current,
+    {train,previousStation:previous,destinationStation:destination},async verifySelection=>{
+     const value=await deviceToken(verifySelection);tokenRef.current=value;return value;
+    });
    tokenRef.current=token;setView(monitorView(created));
   }finally{if(sessionRef.current)setTokenChanged(needsRegistration(sessionRef.current,tokenRef.current,latestEvent.current||tokenRef.current));}
  })}
