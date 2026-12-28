@@ -53,11 +53,11 @@ function claimHistory(marker,date) {
   // Keep previous/current start days and future claims; a clock change must not evict live claims.
   return claims.filter(claim=>claim.split('|')[0]>=oldest);
 }
-function createCommuteSuggester({store,storage,stations,notify,now=()=>new Date()}) {
+function createCommuteSuggester({store,storage,stations,notify,now=()=>new Date(),isCurrentPoint=(point)=>!!point}) {
   let queue=Promise.resolve();
   async function latestCandidate(expected,point) {
     const config=await store.readState(),date=now();
-    if (!config.automation || config.active || !freshPoint(point,date)) return null;
+    if (!config.automation || config.active || !freshPoint(point,date) || !isCurrentPoint(point)) return null;
     const favorite=Array.isArray(config.favorites)?config.favorites.find(f=>f?.id===expected.id):null;
     const current=candidate(favorite,point,date,stations);
     if (!current || current.signature!==expected.signature || current.occurrence!==expected.occurrence) return null;
@@ -65,7 +65,7 @@ function createCommuteSuggester({store,storage,stations,notify,now=()=>new Date(
   }
   async function run(point) {
     const state=await store.readState(),date=now();
-    if (!state.automation || state.active || !freshPoint(point,date)) return false;
+    if (!state.automation || state.active || !freshPoint(point,date) || !isCurrentPoint(point)) return false;
     for (const favorite of Array.isArray(state.favorites)?state.favorites:[]) {
       const next=candidate(favorite,point,date,stations);
       if (!next) continue;

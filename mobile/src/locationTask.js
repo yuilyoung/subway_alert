@@ -60,6 +60,7 @@ function createLocationTask({storage, store, notify, stopMonitoring, now = Date.
   }
 
   const suggestCommute=createCommuteSuggester({store,storage,stations,now:()=>new Date(now()),
+    isCurrentPoint:point=>point.timestamp>=newestFix,
     notify:()=>notify('출퇴근 경로 확인 (데모)','앱에서 경로와 탑승 방향을 확인한 뒤 직접 감시를 시작하세요.')});
 
   async function stopIfIdle() {

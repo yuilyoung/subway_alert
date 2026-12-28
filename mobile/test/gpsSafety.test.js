@@ -1,6 +1,6 @@
 const test=require('node:test');
 const assert=require('node:assert/strict');
-const {createStorage}=require('../src/storage');
+const {createStorage,suggestionKey}=require('../src/storage');
 const {createLocationTask,scheduleAdjacentDemo}=require('../src/locationTask');
 const stations=require('../src/stations');
 const start=new Date(2026,9,26,8).getTime();
@@ -15,7 +15,7 @@ async function fixture(config={active:route}){
  const storage={getItem:async k=>data.get(k)??null,setItem:async(k,v)=>{data.set(k,v);}};
  const store=createStorage(storage);
  await store.writeConfig(config);
- const f={store,alerts,time:start,stops:0};
+ const f={store,storage,alerts,time:start,stops:0};
  f.restart=()=>{f.send=createLocationTask({store,storage,now:()=>f.time,
    notify:async(title,body)=>{alerts.push({title,body});},stopMonitoring:async()=>{f.stops++;}}).handleLocations;};
  f.restart();
@@ -128,6 +128,29 @@ test('commute confirmations do not expose the journey to the notification schedu
  await f.at('samsung',0);
  assert.equal(f.alerts.length,1);
  privateDemo(f.alerts[0]);
+});
+
+test('a newer location supersedes a commute fix during the claim read or write',async t=>{
+ for(const method of ['getItem','setItem']){
+  await t.test(method,async()=>{
+   const f=await fixture({automation:true,favorites:[{...route,enabled:true,
+    schedule:{days:[1],start:'07:00',end:'09:00'}}]});
+   const access=f.storage[method];
+   let later;
+   f.storage[method]=async(key,...args)=>{
+    if(key===suggestionKey(route.id)){
+     f.storage[method]=access;
+     f.time+=20000;
+     later=f.send([fix('yeoksam',f.time)]);
+    }
+    return access(key,...args);
+   };
+   await f.at('samsung',0);
+   assert.ok(later,'the competing location arrived during native storage');
+   await later;
+   assert.equal(f.alerts.length,0);
+  });
+ }
 });
 
 test('one-stop route notification never forwards the destination from the app',async()=>{
