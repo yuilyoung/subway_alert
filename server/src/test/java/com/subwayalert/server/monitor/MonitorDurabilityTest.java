@@ -49,7 +49,7 @@ class MonitorDurabilityTest {
     final Disk disk=new Disk();final MutableClock clock=new MutableClock();final AtomicInteger sends=new AtomicInteger();
     final NotificationGateway gateway=new NotificationGateway(){
       public boolean available(){return true;}
-      public Result send(String t,String p,String d,String m){
+      public Result send(String t,String p,String d,String m,long ttlMillis){
         assertEquals("SENDING",disk.rows.get(ID).deliveryStatus(),"delivery claim must be durable before gateway invocation");
         sends.incrementAndGet();return Result.ACCEPTED;
       }
@@ -129,7 +129,7 @@ class MonitorDurabilityTest {
     var f=new Fixture();
     NotificationGateway gateway=new NotificationGateway(){
       public boolean available(){return true;}
-      public Result send(String t,String p,String d,String m){
+      public Result send(String t,String p,String d,String m,long ttlMillis){
         assertEquals("SENDING",f.disk.rows.get(ID).deliveryStatus());f.sends.incrementAndGet();f.disk.failSave=true;return Result.ACCEPTED;
       }
     };
@@ -193,7 +193,7 @@ class MonitorDurabilityTest {
       var ref=new java.util.concurrent.atomic.AtomicReference<MonitorService>();
       var service=new MonitorService(new NotificationGateway(){
         public boolean available(){return true;}
-        public Result send(String token,String previous,String destination,String mode){
+        public Result send(String token,String previous,String destination,String mode,long ttlMillis){
           f.sends.incrementAndGet();
           f.clock.advance(10800);
           var current=ref.get();

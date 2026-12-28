@@ -57,7 +57,7 @@ class SeoulObservationTest {
     var sends=new AtomicInteger();
     var service=new MonitorService(new NotificationGateway(){
       public boolean available(){return true;}
-      public NotificationGateway.Result send(String t,String p,String d,String m){
+      public NotificationGateway.Result send(String t,String p,String d,String m,long ttlMillis){
         sends.incrementAndGet();return NotificationGateway.Result.ACCEPTED;
       }
     });

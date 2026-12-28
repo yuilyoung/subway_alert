@@ -79,14 +79,15 @@ class SampleCheckTest {
     assertNull(last.sampleCheck().nextCheckNotBefore());
   }
 
-  @Test void exactDeadlineCanMatchButOneMillisecondLaterCannot(){
+  @Test void exactDeadlineCanMatchButDoesNotStartTransport(){
     for(int age:List.of(60000,60001)){
       var f=new Fixture();
       var a=f.service.start(request());var seen=f.clock.instant();f.clock.now=seen.plusMillis(age);
       f.service.poll(()->sample(seen,"DEPARTED"));
       var view=f.service.status(a.id(),a.sessionToken());
       assertEquals(age==60000?"FRESH":"STALE",view.sampleCheck().observation());
-      assertEquals(age==60000?1:0,f.sends.get());
+      assertEquals(age==60000?"MISSED":"NONE",view.sampleCheck().automatic());
+      assertEquals(0,f.sends.get());
     }
   }
 

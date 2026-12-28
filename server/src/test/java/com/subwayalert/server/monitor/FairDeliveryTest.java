@@ -6,6 +6,7 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -13,14 +14,18 @@ class FairDeliveryTest {
   static final class Scenario implements NotificationGateway {
     final MonitorServiceTest.FakeClock clock=new MonitorServiceTest.FakeClock();
     final List<String> attempted=new ArrayList<>();
+    final List<Long> transportTtls=new ArrayList<>();
     final List<MonitorService.StartResponse> sessions=new ArrayList<>();
-    final MonitorService service=new MonitorService(this,clock,600);
+    final AtomicLong nanos=new AtomicLong();
+    final MonitorService service=new MonitorService(this,clock,600,
+        MonitorReceiptStore.memory(),120_000L,nanos::get);
     Runnable first=()->{};
     boolean failFirst;
     public boolean available(){return true;}
-    public Result send(String token,String previous,String destination,String mode){
+    public Result send(String token,String previous,String destination,String mode,long ttlMillis){
       assertEquals("TEST",mode);
       attempted.add(token);
+      transportTtls.add(ttlMillis);
       if(attempted.size()==1){
         first.run();
         if(failFirst)throw new IllegalStateException("ambiguous outcome");
@@ -122,6 +127,40 @@ class FairDeliveryTest {
     assertEquals(0,f.attempted.size());
   }
 
+  @Test void queuedDepartureWithOneSecondLeftSkipsTransport(){
+    var f=new Scenario();f.register(11);
+    Instant observed=f.clock.instant();
+    f.clock.advance(57);
+    f.service.process(f.sample("DEPARTED",observed));
+    assertEquals(10,f.attempted.size());
+    assertTrue(f.transportTtls.stream().allMatch(ttl->ttl==2000L));
+    assertEquals("FCM_ACCEPTED",f.view(0).deliveryStatus());
+    f.clock.advance(1);
+    f.tick();
+    assertEquals(10,f.attempted.size());
+    assertEquals("MISSED",f.view(10).sampleCheck().automatic());
+    assertEquals("NONE",f.view(10).deliveryStatus());
+  }
+
+  @Test void frozenWallClockCannotKeepAnAutomaticEventAliveBehindTheManualTest(){
+    var f=new Scenario();f.register(1);var s=f.sessions.get(0);
+    f.first=()->{f.poll();f.nanos.set(60_000_000_000L);};
+    f.service.test(s.id(),s.sessionToken());
+    assertEquals(1,f.attempted.size());
+    assertEquals(List.of(30_000L),f.transportTtls);
+    assertEquals("MISSED",f.view(0).sampleCheck().automatic());
+  }
+
+  @Test void aFreshObservationCannotExtendTheRegistrationsExpiry(){
+    var f=new Scenario();f.register(1);
+    f.clock.current=f.sessions.get(0).expiresAt().minusMillis(500);
+    f.poll();
+    assertEquals(List.of(),f.attempted);
+    assertEquals("FRESH",f.view(0).sampleCheck().observation());
+    assertEquals("MISSED",f.view(0).sampleCheck().automatic());
+    assertEquals("NONE",f.view(0).deliveryStatus());
+  }
+
   @Test void slowReceiptWriteExhaustingFreshnessMustNotSend(){
     var clock=new MonitorServiceTest.FakeClock();var gateway=new MonitorServiceTest.Gateway();
     MonitorReceiptStore slow=new MonitorReceiptStore(){
@@ -129,12 +168,12 @@ class FairDeliveryTest {
       public void close(){}
       public void delete(java.util.UUID id){}
       public List<MonitorReceipt> restore(Instant now){return List.of();}
-      public void save(MonitorReceipt r){if("SENDING".equals(r.deliveryStatus()))clock.advance(2);}
+      public void save(MonitorReceipt r){if("SENDING".equals(r.deliveryStatus()))clock.advance(4);}
     };
     var service=new MonitorService(gateway,clock,600,slow);
     var s=service.start(MonitorDurabilityTest.REQUEST);
     Instant observed=clock.instant();
-    clock.advance(59);
+    clock.advance(57);
     var t=new SeoulTrainProvider.Train("2","선릉","0202","INNER","DEPARTED",observed,false,true);
     var result=new SeoulTrainProvider.Result("SAMPLE",List.of(t),"sample");
     service.poll(()->result);

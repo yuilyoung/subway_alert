@@ -15,6 +15,7 @@ import java.time.ZoneId;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.TimeUnit;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
@@ -37,15 +38,24 @@ public final class MonitorService {
   private final int dailyLimit;
   private final MonitorReceiptStore store;
   private final long intervalMs;
+  private final LongSupplier nanos;
   private final DispatchBudget dispatchBudget;
   private final ReentrantLock dispatchLock=new ReentrantLock();
   private final AtomicLong nextOrder=new AtomicLong();
   private final AtomicLong nextCheck=new AtomicLong();
   // One slot per session, never a second copy of a device token. Registration order breaks ties.
-  private record Waiting(long sequence,Instant checked,Instant observed) {
-    boolean valid(Instant now){
-      return !now.isBefore(checked) && !observed.isBefore(now.minusSeconds(60)) &&
-             !observed.isAfter(now.plusSeconds(5));
+  private record Waiting(long sequence,Instant checked,Instant observed,long checkedNanos) {
+    long ttlMillis(Instant now,long currentNanos,Instant sessionExpiry){
+      if(now.isBefore(checked) || observed.isAfter(now.plusSeconds(5)))return 0;
+      Instant cutoff=observed.plusSeconds(60);
+      if(sessionExpiry.isBefore(cutoff))cutoff=sessionExpiry;
+      long elapsed=currentNanos-checkedNanos;
+      if(elapsed<0 || !now.isBefore(cutoff))return 0;
+      long remaining=Math.min(Duration.between(now,cutoff).toNanos(),
+          Duration.between(checked,cutoff).toNanos()-elapsed);
+      // Keep one second for handoff and round down. TTL zero can still deliver immediately.
+      long seconds=TimeUnit.NANOSECONDS.toSeconds(remaining)-1;
+      return seconds<1?0:Math.min(NotificationGateway.MAX_TTL_MILLIS,TimeUnit.SECONDS.toMillis(seconds));
     }
   }
   private record Job(Session session,Waiting event) { }
@@ -135,7 +145,7 @@ public final class MonitorService {
   MonitorService(NotificationGateway gateway,Clock clock,int dailyLimit,MonitorReceiptStore store,
                  long intervalMs,LongSupplier nanos){
     if(gateway==null||clock==null||store==null||dailyLimit<1||intervalMs<1)throw new IllegalArgumentException("Invalid configuration");
-    this.intervalMs=intervalMs;this.dispatchBudget=new DispatchBudget(nanos);
+    this.intervalMs=intervalMs;this.nanos=nanos;this.dispatchBudget=new DispatchBudget(nanos);
     this.gateway=gateway;this.clock=clock;this.dailyLimit=dailyLimit;this.store=store;
     try{for(MonitorReceipt receipt:store.restore(clock.instant()))sessions.put(receipt.id(),Session.restored(receipt));}
     catch(MonitorReceiptStore.Unavailable e){storageFailed=true;throw new Unavailable();}
@@ -242,7 +252,7 @@ public final class MonitorService {
   }
 
   /** One coherent observation per train, including across delayed or out-of-order replies. */
-  private void observe(Session s,SeoulTrainProvider.Train train,Instant now){
+  private void observe(Session s,SeoulTrainProvider.Train train,Instant now,long checkedNanos){
     s.pollStatus="SAMPLE_PARTIAL";
     if(train==null){
       s.observation="NOT_FOUND";
@@ -266,7 +276,7 @@ public final class MonitorService {
     }
     if("FRESH".equals(s.observation) && s.matcher.consider("SAMPLE",train,now)==LiveTrainMatcher.Decision.SAMPLE_MATCH){
       s.automatic="WAITING";
-      s.waiting=new Waiting(nextOrder.incrementAndGet(),now,observed);
+      s.waiting=new Waiting(nextOrder.incrementAndGet(),now,observed,checkedNanos);
     }
   }
   private void process(Snapshot snapshot,SeoulTrainProvider.Result result){
@@ -274,10 +284,11 @@ public final class MonitorService {
       pollIssue(snapshot,"SOURCE_BLOCKED");return;
     }
     for(Session s:snapshot.members())synchronized(s){
+      long checkedNanos=nanos.getAsLong();
       Instant now=clock.instant();
       if(!beginCheck(s,snapshot.sequence(),now))continue;
       var train=result.trains().stream().filter(s.matcher::sameTrain).findFirst().orElse(null);
-      observe(s,train,now);
+      observe(s,train,now,checkedNanos);
     }
     dispatchWaiting();
   }
@@ -298,7 +309,7 @@ public final class MonitorService {
           if(s.waiting!=job.event() || s.retired || !"TRACKING".equals(s.status))continue;
           Instant now=clock.instant();expire(s,now);
           if(s.waiting==null)continue;
-          if(!job.event().valid(now)){missed(s);continue;}
+          if(job.event().ttlMillis(now,nanos.getAsLong(),s.expires)==0){missed(s);continue;}
           if(s.inFlight || count>=DispatchBudget.BATCH || !dispatchBudget.reserve())continue;
           s.waiting=null;s.latest=null;s.status="SAMPLE_MATCHED";
           target=claimDelivery(s);s.fcmToken=null;count++;
@@ -351,10 +362,12 @@ public final class MonitorService {
     if(storageFailed)throw new Unavailable();
     // Both readiness/storage and the provider check can take time. Commit to send only after them.
     boolean configured=fcmAvailable();
+    long ttlMillis;
     synchronized(s){
       Instant now=clock.instant();
+      ttlMillis=event==null?NotificationGateway.MAX_TTL_MILLIS:event.ttlMillis(now,nanos.getAsLong(),s.expires);
       if(s.retired || "CANCELLED".equals(s.status) || "EXPIRED".equals(s.status) ||
-          !now.isBefore(s.expires) || (event!=null && !event.valid(now))){
+          !now.isBefore(s.expires) || ttlMillis==0){
         s.inFlight=false;s.delivery="NONE";
         if(event!=null)s.automatic="MISSED";
         if(!now.isBefore(s.expires) && !"CANCELLED".equals(s.status)){s.status="EXPIRED";s.fcmToken=null;clearWaiting(s);}
@@ -365,7 +378,7 @@ public final class MonitorService {
       if(event!=null)s.automatic="ATTEMPTED";
     }
     NotificationGateway.Result result;
-    try{result=configured?gateway.send(target,s.previous,s.destination,"TEST"):NotificationGateway.Result.UNAVAILABLE;}
+    try{result=configured?gateway.send(target,s.previous,s.destination,"TEST",ttlMillis):NotificationGateway.Result.UNAVAILABLE;}
     catch(RuntimeException e){result=NotificationGateway.Result.FAILED;}
     synchronized(s){
       s.delivery=result==null?"FAILED":switch(result){case ACCEPTED->"FCM_ACCEPTED";case UNAVAILABLE->"UNAVAILABLE";case FAILED->"FAILED";};

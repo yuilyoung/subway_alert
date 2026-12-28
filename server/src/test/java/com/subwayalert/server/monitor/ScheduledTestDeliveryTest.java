@@ -21,7 +21,7 @@ class ScheduledTestDeliveryTest {
     var fetches=new AtomicInteger();
     var service=new MonitorService(new NotificationGateway(){
       public boolean available(){return true;}
-      public Result send(String token,String p,String d,String mode){
+      public Result send(String token,String p,String d,String mode,long ttlMillis){
         if(!"TEST".equals(mode))throw new AssertionError("unexpected live send");
         sent.add(token);remaining.countDown();return Result.ACCEPTED;
       }

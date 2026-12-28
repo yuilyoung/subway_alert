@@ -51,7 +51,7 @@ Spring Boot 4.1 / Java 17. PDF의 Java 21과 달리 현재 개발 환경에서 �
 - `POST /api/monitor-sessions`: Bearer 외에 앱이 미리 만든 `Idempotency-Key`(소문자 UUID v4)와 `X-Session-Token`(32바이트 난수의 소문자 hex 64자)이 필수입니다. JSON은 `lineId` (`2`), `trainId` (문자열), `direction` (`INNER` 또는 `OUTER`), `previousStation`, `destinationStation`, `fcmToken`, `mode` (`TEST`)입니다. 응답 `id`는 요청 UUID, `sessionToken`은 클라이언트 비밀이며 `status`, `mode`, `expiresAt`을 함께 반환합니다.
 - `GET /api/monitor-sessions/{id}`, `DELETE /api/monitor-sessions/{id}`: `X-Session-Token` 헤더로 소유 세션만 조회·취소합니다. 조회 응답에 토큰은 없습니다.
 - `POST /api/monitor-sessions/{id}/test`: 위 헤더로 명시적 시험 알림을 보냅니다. 세션당 30초, 프로세스 전체 분당 30회로 제한하며 자동 매칭과 별도입니다.
-- 세션 `status`는 `TRACKING`, `SAMPLE_MATCHED`, `CANCELLED`, `EXPIRED`입니다. 샘플 매칭 후 해당 세션의 폴링은 중지됩니다. `deliveryStatus`는 `NONE`, `SENDING`, `FCM_ACCEPTED`, `UNAVAILABLE`, `FAILED`, `UNKNOWN`이며 전송 실패를 자동 재시도하지 않습니다. `FCM_ACCEPTED`는 Firebase의 요청 수락만 뜻하며 기기 도착·표시를 보장하지 않습니다.
+- 세션 `status`는 `TRACKING`, `SAMPLE_MATCHED`, `CANCELLED`, `EXPIRED`입니다. 샘플 매칭 후 해당 세션의 폴링은 중지됩니다. `deliveryStatus`는 `NONE`, `SENDING`, `FCM_ACCEPTED`, `UNAVAILABLE`, `FAILED`, `UNKNOWN`입니다. 애플리케이션은 실패한 전송을 다시 예약하지 않습니다. `FCM_ACCEPTED`는 Firebase의 요청 수락만 뜻하며 기기 도착·표시를 보장하지 않습니다.
 - 같은 ID·세션 비밀·정규화한 본문은 같은 세션의 현재 결과를 반환하고 만료시각을 연장하거나 감시를 다시 켜지 않습니다. 다른 비밀·본문은 409, 형식 오류는 400입니다. 서버는 비밀과 요청의 해시를 보관하며 재생용 원문 세션 비밀을 저장하지 않습니다.
 - 앱은 ID와 비밀을 먼저 저장하므로 최초 응답을 잃어도 기존 GET/DELETE로 조회·종료할 수 있습니다. 등록보다 DELETE가 먼저 도착하면 CANCELLED 표식을 만들어 늦은 등록을 막습니다. 표식도 500개 한도와 2시간 만료·추가 1시간 보관에 포함됩니다. 기본 모드의 재시작과 모든 모드의 보관 만료·여러 인스턴스 사이의 중복 방지는 아직 보장하지 않습니다. [등록 복구 계약](../docs/registration-recovery.md)을 확인하세요.
 
@@ -59,7 +59,7 @@ Spring Boot 4.1 / Java 17. PDF의 Java 21과 달리 현재 개발 환경에서 �
 
 FCM 사용을 위해 `FCM_ENABLED=true`, `FIREBASE_PROJECT_ID`, 서버 ADC 자격 증명을 설정해야 합니다. 예를 들어 서비스 계정의 비밀 JSON을 서버에 안전하게 저장하고 `GOOGLE_APPLICATION_CREDENTIALS`에 파일 경로만 지정할 수 있습니다. 앱에 필요한 `google-services.json`은 별개이며 비밀 서비스 계정 키를 앱이나 저장소에 넣지 마세요. 설정이 없거나 초기화가 실패하면 시험 요청은 `UNAVAILABLE`로 표시합니다. 이 개발 환경에서는 실제 Firebase 프로젝트·기기 자격 증명이 없어 FCM 발송·기기 수신을 검증하지 않았습니다.
 
-취소 시 이미 네트워크 전송 중인 FCM 요청은 회수할 수 없습니다. 응답에서 `CANCELLED`와 `SENDING`이 함께 보이거나, 취소한 뒤 시험 알림이 도착할 수 있습니다. FCM 메시지는 30초 TTL로 전송하지만 지연이나 수신 보장을 의미하지 않습니다. 실제 제품에는 검증된 경로 데이터, 신뢰할 수 있는 발송·복구 정책, 영속 저장 및 기기 테스트가 필요합니다.
+취소 시 이미 네트워크 전송 중인 FCM 요청은 회수할 수 없습니다. 응답에서 `CANCELLED`와 `SENDING`이 함께 보이거나, 취소한 뒤 시험 알림이 도착할 수 있습니다. 수동 시험의 TTL은 30초입니다. 자동 시험은 관측과 세션의 남은 시간에 따라 TTL을 줄이고, 2초 미만이면 요청을 생략합니다. SDK 재시도 및 기기의 표시 시각은 별도 검증합니다. 실제 제품에는 검증된 경로 데이터, 신뢰할 수 있는 발송·복구 정책, 영속 저장 및 기기 테스트가 필요합니다.
 
 <a id="live-page-budget"></a>
 ### 실키 요청 예산

@@ -158,7 +158,12 @@ def audit():
             and includes(scheduler, '@Scheduled(fixedDelay=1000,initialDelay=1000)',
                          'public void dispatch(){service.dispatchWaiting();}')
             and includes(monitor, 'MANUAL_TESTS_PER_MINUTE=30;', '!dispatchBudget.reserve()',
-                         'event!=null && !event.valid(now)', 's.delivery="SENDING";persist(s);')),
+                         'job.event().ttlMillis(now,nanos.getAsLong(),s.expires)==0',
+                         'Duration.between(checked,cutoff).toNanos()-elapsed',
+                         'TimeUnit.NANOSECONDS.toSeconds(remaining)-1',
+                         '|| ttlMillis==0)', 's.delivery="SENDING";persist(s);',
+                         'gateway.send(target,s.previous,s.destination,"TEST",ttlMillis)')
+            and '.setTtl(envelope.ttlMillis())' in java('push/FirebaseNotificationGateway')),
         'transport': (
             includes(provider, 'if(!https && !("http".equalsIgnoreCase(base.getScheme()) && "sample".equals(key)))',
                      'followRedirects(HttpClient.Redirect.NEVER)')
