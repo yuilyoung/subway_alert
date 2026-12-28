@@ -48,4 +48,12 @@ export default [
     ],
     languageOptions: { globals: globals.node },
   },
+  {
+    files: ["deploy/cloud-pilot/sample-worker.mjs"],
+    languageOptions: { globals: globals.worker },
+  },
+  {
+    files: ["deploy/cloud-pilot/sample-worker.test.mjs"],
+    languageOptions: { globals: globals.node },
+  },
 ];

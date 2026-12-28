@@ -39,6 +39,16 @@ def policy(text):
     )
     for name, job in jobs.items():
         require("continue-on-error" not in job, "failures ignored")
+        matrix_job = name in {"docker-backend", "staging"}
+        runner = "${{ matrix.runner }}" if matrix_job else "ubuntu-latest"
+        require(re.findall(r"^    runs-on\s*:\s*(.*)$", job, re.M) == [runner],
+                "unreviewed runner")
+        if matrix_job:
+            require(re.findall(r"^          - runner\s*:\s*(.*)$", job, re.M)
+                    == ["ubuntu-latest", "ubuntu-24.04-arm"], "unreviewed matrix runner")
+        environments = re.findall(r"^    environment\s*:", job, re.M)
+        require(len(environments) == (1 if name == "production" else 0),
+                "unreviewed environment")
         if name == "production":
             continue
         require(
@@ -127,6 +137,10 @@ class PolicyTest(unittest.TestCase):
             ("arch: arm64", "arch: amd64"),
             ("if-no-files-found: error", "if-no-files-found: warn"),
             ("pull_request:", "pull_request_target:"),
+            ("runs-on: ubuntu-latest", "runs-on: self-hosted"),
+            ("- runner: ubuntu-24.04-arm", "- runner: self-hosted"),
+            ("name: Static analysis and workflow policy",
+             "name: Static analysis and workflow policy\n    environment: production"),
         ]:
             with self.subTest(marker=marker), self.assertRaises(ValueError):
                 policy(base.replace(marker, edit, 1))

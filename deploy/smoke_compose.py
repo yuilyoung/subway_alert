@@ -26,6 +26,7 @@ INSPECT_FORMAT = (
     '{{ if eq . "FCM_ENABLED=false" }}{{ $fcm = true }}{{ end }}'
     '{{ end }}'
     '{"running":{{json .State.Running}},'
+    '"image_id":{{json .Image}},'
     '"health":{{if .State.Health}}{{json .State.Health.Status}}{{else}}""{{end}},'
     '"healthcheck":{{if .Config.Healthcheck}}'
     '{{if .Config.Healthcheck.Test}}{{if eq (index .Config.Healthcheck.Test 0) "NONE"}}false'
@@ -78,13 +79,15 @@ def command(arguments, environment, stage, timeout=150, allowed=(0,)):
     return result
 
 
-def check_container(compose, environment, port, stage):
+def check_container(compose, environment, port, image_id, stage):
     container = command(compose + ['ps', '-q', 'backend'], environment, stage).stdout.strip()
     if not re.fullmatch(r'[0-9a-f]{12,64}', container):
         raise SmokeFailure(stage)
     details = json.loads(command(
         ['docker', 'inspect', '--format', INSPECT_FORMAT, container], environment, stage
     ).stdout)
+    if details.get('image_id') != image_id:
+        raise SmokeFailure(stage)
     uid = command(['docker', 'exec', container, 'id', '-u'], environment, stage).stdout
     validate_runtime(details, uid, port)
     return container
@@ -151,11 +154,18 @@ def run_smoke():
                 command(compose + ['build', 'backend'], environment, stage, timeout=900)
                 built = True
                 report['checks'].append(stage)
+                stage = 'built-image'
+                image_id = command(['docker', 'image', 'inspect', '--format', '{{.Id}}', image],
+                                   environment, stage).stdout.strip()
+                if not re.fullmatch(r'sha256:[0-9a-f]{64}', image_id):
+                    raise SmokeFailure(stage)
+                report['image_id'] = image_id
                 stage = 'unconfigured-start'
-                command(compose + ['up', '--wait', '--wait-timeout', '120', 'backend'],
+                command(compose + ['up', '--no-build', '--pull', 'never', '--wait', '--wait-timeout',
+                                   '120', 'backend'],
                         environment, stage)
                 stage = 'unconfigured-runtime'
-                check_container(compose, environment, port, stage)
+                check_container(compose, environment, port, image_id, stage)
                 report['checks'].append(stage)
                 stage = 'unconfigured-http'
                 check_unconfigured(port)
@@ -163,10 +173,10 @@ def run_smoke():
                 token = secrets.token_urlsafe(32)
                 configure(token)
                 stage = 'keyed-start'
-                command(compose + ['up', '--force-recreate', '--wait', '--wait-timeout',
-                                   '120', 'backend'], environment, stage)
+                command(compose + ['up', '--force-recreate', '--no-build', '--pull', 'never',
+                                   '--wait', '--wait-timeout', '120', 'backend'], environment, stage)
                 stage = 'keyed-runtime'
-                container = check_container(compose, environment, port, stage)
+                container = check_container(compose, environment, port, image_id, stage)
                 report['checks'].append(stage)
                 stage = 'keyed-http'
                 check_keyed(port, token)
@@ -175,7 +185,7 @@ def run_smoke():
                 command(compose + ['restart', 'backend'], environment, stage)
                 wait_after_restart(container, environment)
                 stage = 'restart-runtime'
-                check_container(compose, environment, port, stage)
+                check_container(compose, environment, port, image_id, stage)
                 report['checks'].append(stage)
                 stage = 'restart-http'
                 if request(port, '/api/health')[0] != 200 or request(

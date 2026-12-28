@@ -40,7 +40,7 @@ flowchart LR
 
 [검증 목표와 통과 조건](../GOAL.md) · [후속 출시 계획](../PLAN.md) · [사전 점검](../deploy/preflight.py) · [취소·조회 상태 회귀](../server/src/test/java/com/subwayalert/server/monitor/MonitorReadinessTest.java)
 
-[React Native 기술 결정](ADR-react-native.md) · [시험 발송과 출시 차단](test-delivery.md)
+[React Native 기술 결정](ADR-react-native.md) · [시험 발송과 출시 차단](test-delivery.md) · [12월 28일 PR 통합 내역](pr-integration-20261228.md)
 
 ## 검증 범위
 

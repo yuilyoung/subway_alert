@@ -13,7 +13,9 @@ test("public SAMPLE caches in one isolate and concurrent cold reads coalesce", a
     calls++;
     assert.equal(req.url,"https://sample-fixture.invalid/line2");
     assert.equal(req.headers.has("authorization"), false);
-    await new Promise(resolve => setTimeout(resolve, 10));
+    await new Promise(resolve => {
+      setTimeout(resolve, 10);
+    });
     return Response.json({...ready(time), apiKey:"not-for-clients"});
   }}};
   const results = await Promise.all(Array.from({length:8}, () => handler(request(), env)));

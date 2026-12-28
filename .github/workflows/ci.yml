@@ -81,6 +81,7 @@ jobs:
           mkdir deliver
           npm test --prefix mobile 2>&1 | tee deliver/mobile.log
           node ci/mobile/board.cjs . | tee -a deliver/mobile.log
+          node --test deploy/cloud-pilot/sample-worker.test.mjs | tee -a deliver/mobile.log
           python3 -m unittest discover -s data/tests -v 2>&1 | tee deliver/data.log
       - name: Export Android JS without a remote build
         working-directory: mobile
