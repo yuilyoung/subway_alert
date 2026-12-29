@@ -43,14 +43,25 @@ public final class MonitorService {
   private final ReentrantLock dispatchLock=new ReentrantLock();
   private final AtomicLong nextOrder=new AtomicLong();
   private final AtomicLong nextCheck=new AtomicLong();
+  // A shared read can stall in either receipt storage or the provider. Count both waits.
+  private record ReadStart(Instant wall,long nanos) { }
+  private ReadStart readStart(){
+    long tick=nanos.getAsLong();
+    return new ReadStart(clock.instant(),tick);
+  }
   // One slot per session, never a second copy of a device token. Registration order breaks ties.
-  private record Waiting(long sequence,Instant checked,Instant observed,long checkedNanos) {
+  private record Waiting(long sequence,Instant checked,Instant observed,long checkedNanos,ReadStart started) {
     long ttlMillis(Instant now,long currentNanos,Instant sessionExpiry){
       if(now.isBefore(checked) || observed.isAfter(now.plusSeconds(5)))return 0;
       Instant cutoff=observed.plusSeconds(60);
       if(sessionExpiry.isBefore(cutoff))cutoff=sessionExpiry;
       long elapsed=currentNanos-checkedNanos;
-      if(elapsed<0 || !now.isBefore(cutoff))return 0;
+      long total=currentNanos-started.nanos();
+      if(elapsed<0 || total<elapsed)return 0;
+      // Keep the stricter wall/elapsed bound at both read start and observation processing.
+      Instant projected=started.wall().plusNanos(total);
+      if(projected.isAfter(now))now=projected;
+      if(!now.isBefore(cutoff))return 0;
       long remaining=Math.min(Duration.between(now,cutoff).toNanos(),
           Duration.between(checked,cutoff).toNanos()-elapsed);
       // Keep one second for handoff and round down. TTL zero can still deliver immediately.
@@ -59,7 +70,7 @@ public final class MonitorService {
     }
   }
   private record Job(Session session,Waiting event) { }
-  private record Snapshot(long sequence,List<Session> members) { }
+  private record Snapshot(long sequence,List<Session> members,ReadStart started) { }
   private volatile boolean storageFailed;
   private final Map<UUID, Session> sessions=new LinkedHashMap<>();
   private final SecureRandom random=new SecureRandom();
@@ -226,9 +237,9 @@ public final class MonitorService {
   }
 
   /** Caller holds the store lock. A later registration must not inherit an in-flight poll. */
-  private Snapshot activeSessions(Instant now){
+  private Snapshot activeSessions(Instant now,ReadStart started){
     prune(now);
-    return new Snapshot(nextCheck.incrementAndGet(),sessions.values().stream().filter(s->s.status.equals("TRACKING")).toList());
+    return new Snapshot(nextCheck.incrementAndGet(),sessions.values().stream().filter(s->s.status.equals("TRACKING")).toList(),started);
   }
   private boolean beginCheck(Session s,long sequence,Instant now){
     expire(s,now);
@@ -245,14 +256,15 @@ public final class MonitorService {
   }
   public void process(SeoulTrainProvider.Result result){
     if(storageFailed)return;
+    ReadStart started=readStart();
     try{ready();}catch(Unavailable e){return;}
     Snapshot snapshot;
-    synchronized(this){snapshot=activeSessions(clock.instant());}
+    synchronized(this){snapshot=activeSessions(clock.instant(),started);}
     process(snapshot,result);
   }
 
   /** One coherent observation per train, including across delayed or out-of-order replies. */
-  private void observe(Session s,SeoulTrainProvider.Train train,Instant now,long checkedNanos){
+  private void observe(Session s,SeoulTrainProvider.Train train,Instant now,long checkedNanos,ReadStart started){
     s.pollStatus="SAMPLE_PARTIAL";
     if(train==null){
       s.observation="NOT_FOUND";
@@ -276,7 +288,7 @@ public final class MonitorService {
     }
     if("FRESH".equals(s.observation) && s.matcher.consider("SAMPLE",train,now)==LiveTrainMatcher.Decision.SAMPLE_MATCH){
       s.automatic="WAITING";
-      s.waiting=new Waiting(nextOrder.incrementAndGet(),now,observed,checkedNanos);
+      s.waiting=new Waiting(nextOrder.incrementAndGet(),now,observed,checkedNanos,started);
     }
   }
   private void process(Snapshot snapshot,SeoulTrainProvider.Result result){
@@ -287,8 +299,14 @@ public final class MonitorService {
       long checkedNanos=nanos.getAsLong();
       Instant now=clock.instant();
       if(!beginCheck(s,snapshot.sequence(),now))continue;
+      if(now.isBefore(snapshot.started().wall()) || checkedNanos-snapshot.started().nanos()<0 ||
+          (result.checkedAtMs()!=null && result.checkedAtMs()>now.toEpochMilli())){
+        s.pollStatus="SAMPLE_PARTIAL";s.observation="TIME_UNKNOWN";
+        if(s.waiting!=null)missed(s);
+        continue;
+      }
       var train=result.trains().stream().filter(s.matcher::sameTrain).findFirst().orElse(null);
-      observe(s,train,now,checkedNanos);
+      observe(s,train,now,checkedNanos,snapshot.started());
     }
     dispatchWaiting();
   }
@@ -328,9 +346,10 @@ public final class MonitorService {
     try{
       Snapshot snapshot;
       synchronized(this){
+        ReadStart started=readStart();
         try{ready();}catch(Unavailable e){return;}
         Instant now=clock.instant();
-        snapshot=activeSessions(now);
+        snapshot=activeSessions(now,started);
         if(snapshot.members().isEmpty())return;
         LocalDate today=now.atZone(SEOUL).toLocalDate();
         if(budget.blockedOn(today,dailyLimit))return;

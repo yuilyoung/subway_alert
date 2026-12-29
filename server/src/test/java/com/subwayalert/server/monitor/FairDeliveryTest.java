@@ -161,6 +161,75 @@ class FairDeliveryTest {
     assertEquals("NONE",f.view(0).deliveryStatus());
   }
 
+  @Test void frozenWallDuringFetchCannotExtendTheAutomaticDeadline(){
+    var f=new Scenario();f.register(1);
+    Instant observed=f.clock.instant();f.clock.advance(57);
+    f.service.poll(()->{
+      f.nanos.addAndGet(4_000_000_000L);
+      return f.sample("DEPARTED",observed);
+    });
+    f.tick();
+    assertEquals(List.of(),f.transportTtls);
+    assertEquals("MISSED",f.view(0).sampleCheck().automatic());
+    assertEquals("NONE",f.view(0).deliveryStatus());
+  }
+
+  @Test void aWallRollbackDuringFetchCannotReviveAnExpiredDeparture(){
+    var f=new Scenario();f.register(1);
+    Instant observed=f.clock.instant();f.clock.advance(61);
+    f.service.poll(()->{
+      f.clock.advance(-4);
+      return f.sample("DEPARTED",observed);
+    });
+    assertEquals(List.of(),f.transportTtls);
+  }
+
+  @Test void providerCheckLaterThanTheReceivingClockCannotIncreaseTtl(){
+    var f=new Scenario();f.register(1);
+    Instant observed=f.clock.instant();f.clock.advance(55);
+    f.service.poll(()->{
+      f.clock.advance(2);
+      var sample=f.sample("DEPARTED",observed);
+      return new SeoulTrainProvider.Result("SAMPLE",sample.trains(),"sample",observed.plusSeconds(59).toEpochMilli());
+    });
+    assertEquals(List.of(),f.transportTtls);
+  }
+
+  @Test void aSharedFetchChargesElapsedTimeOnceAndHonoursCancellation(){
+    var f=new Scenario();f.register(2);
+    Instant observed=f.clock.instant();f.clock.advance(57);
+    f.service.poll(()->{
+      f.cancel(0);
+      f.register(1); // A new registration must not inherit this response.
+      f.clock.advance(1);f.nanos.addAndGet(1_000_000_000L);
+      return f.sample("DEPARTED",observed);
+    });
+    assertEquals(List.of("device-1"),f.attempted);
+    assertEquals(List.of(1000L),f.transportTtls);
+    assertEquals("CANCELLED",f.view(0).status());
+    assertEquals("FCM_ACCEPTED",f.view(1).deliveryStatus());
+    assertEquals("NOT_CHECKED",f.view(2).sampleCheck().observation());
+  }
+
+  @Test void monotonicTimeDuringReceiptCheckCountsEvenBeforeFetch(){
+    var clock=new MonitorServiceTest.FakeClock();var gateway=new MonitorServiceTest.Gateway();
+    var elapsed=new AtomicLong();var delay=new AtomicLong();
+    MonitorReceiptStore slow=new MonitorReceiptStore(){
+      public void checkAvailable(){elapsed.addAndGet(delay.getAndSet(0));}
+      public void close(){}
+      public void delete(java.util.UUID id){}
+      public List<MonitorReceipt> restore(Instant now){return List.of();}
+      public void save(MonitorReceipt r){}
+    };
+    var service=new MonitorService(gateway,clock,600,slow,120_000L,elapsed::get);
+    var s=service.start(MonitorDurabilityTest.REQUEST);
+    Instant observed=clock.instant();clock.advance(57);delay.set(4_000_000_000L);
+    var t=new SeoulTrainProvider.Train("2","선릉","0202","INNER","DEPARTED",observed,false,true);
+    service.poll(()->new SeoulTrainProvider.Result("SAMPLE",List.of(t),"sample"));
+    assertEquals(0,gateway.calls.get());
+    assertEquals("MISSED",service.status(s.id(),s.sessionToken()).sampleCheck().automatic());
+  }
+
   @Test void slowReceiptWriteExhaustingFreshnessMustNotSend(){
     var clock=new MonitorServiceTest.FakeClock();var gateway=new MonitorServiceTest.Gateway();
     MonitorReceiptStore slow=new MonitorReceiptStore(){
