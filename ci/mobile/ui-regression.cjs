@@ -7,6 +7,7 @@ const cases = [
   "ui-search-reveal",
   "ui-weekday-targets",
   "ui-transfer-return",
+  "ui-facility-shortcut",
   "ui-first-429",
 ];
 const flatten = (value) =>
@@ -177,6 +178,41 @@ async function exercise(name, context) {
     checks.min48 =
       days.length > 0 && days.every((d) => d.width >= 48 && d.height >= 48);
     return { days };
+  }
+
+  if (name === "ui-facility-shortcut") {
+    const shortcut = "도착 · 강남역 시설과 환승";
+    const has = (value) => texts().some((t) => t.includes(value));
+    const facilitiesOpen = () =>
+      has("강남역 안내") &&
+      has("화장실 인근 출구") &&
+      has("갈아타기") &&
+      !has("하차 태그 후 경과 시간");
+    await press("삼성");
+    await press("강남");
+    await press(shortcut);
+    checks.initialFacilities = facilitiesOpen();
+    await press("요금 안내");
+    checks.fareShown = has("하차 태그 후 경과 시간");
+    await press("출발역과 도착역으로 돌아가기");
+    host.events.length = 0;
+    await press(shortcut);
+    await clock.advance(400);
+    checks.reopenedFacilities = facilitiesOpen();
+    // The parent scrolls to the board first. The station details need
+    // their own measured reveal even when this stop is already expanded.
+    const selection = host.events.splice(0);
+    checks.revealedAgain = selection.some(
+      (e, i) =>
+        e.type === "measure" &&
+        selection
+          .slice(i + 1)
+          .some(
+            (next) => next.type === "scroll" && Math.abs(next.y - e.y) <= 48,
+          ),
+    );
+    checks.offline = calls.lookups === 0;
+    return { selection };
   }
 
   if (name === "ui-transfer-return") {

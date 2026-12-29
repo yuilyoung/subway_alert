@@ -204,7 +204,7 @@ function Observation({c,row,history,now,focused,onPick}){
   {!!info.next&&<Label c={c}>본선 기준 다음 역 · {info.next}</Label>}
  </TouchableOpacity>;
 }
-function StationRow({c,station,first,last,panel,onPress,now,history,onPick,highlight,onReveal}){
+function StationRow({c,station,first,last,panel,panelRevision,onPress,now,history,onPick,highlight,onReveal}){
  const [limit,setLimit]=useState(3);
  const displayed=station.observations.slice(0,limit);
  const pin=station.observations.find(o=>o.train===highlight);
@@ -233,7 +233,7 @@ function StationRow({c,station,first,last,panel,onPress,now,history,onPick,highl
     {station.observations.length>displayed.length&&<Action c={c} onPress={()=>setLimit(limit+5)}>{'열차 더 보기 · '+(station.observations.length-displayed.length)}</Action>}
    </View>
   </View>
-  {panel&&<StationPanel station={station} c={c} onClose={onPress} onReveal={onReveal}/>}
+  {panel&&<StationPanel key={panelRevision} station={station} c={c} onClose={onPress} onReveal={onReveal}/>}
  </View>;
 }
 
@@ -273,7 +273,10 @@ export default function LineBoard({snapshot,history=false,now,loading,error,canR
   go(id,true);
  }
  function go(id,open=false){setCenter(id);setExpanded(open?id:null);setQuery('');}
- useEffect(()=>{if(initialStation?.id)go(initialStation.id,true);},[initialStation]);
+ // Each route shortcut explicitly requests facilities, even for the same
+ // open stop. Reopen just its details without resetting the train board.
+ const [panelRevision,reopenPanel]=React.useReducer(n=>n+1,0);
+ useEffect(()=>{if(initialStation?.id){reopenPanel();go(initialStation.id,true);}},[initialStation]);
  useEffect(()=>{if(!snapshot)setFocus(null);},[snapshot]);
  useEffect(()=>{
   if(!selected)return;
@@ -344,7 +347,7 @@ export default function LineBoard({snapshot,history=false,now,loading,error,canR
      </View>:<Label c={c}>{current.route==='SEONGSU'?'성수':'신도림'}역 분기 · 역번호 순서</Label>}
     <Label c={c}>{main?'순환 본선 · ':''}{visible[0].name} → {visible[visible.length-1].name} · {route.length}역 중 {visible.length}역</Label>
     <View>{visible.map((s,i)=><StationRow key={s.id} station={s} c={c} first={!i} last={i===visible.length-1}
-      panel={expanded===s.id} onPress={()=>setExpanded(expanded===s.id?null:s.id)}
+      panel={expanded===s.id} panelRevision={panelRevision} onPress={()=>setExpanded(expanded===s.id?null:s.id)}
       history={history} now={now} highlight={highlight} onPick={onPick} onReveal={onReveal}/>)}</View>
     {route.length>visible.length&&<View style={b.wrap}>
      <Action c={c} label="이전 구간으로 이동" onPress={()=>page(-4)}>↑ 이전 구간</Action>

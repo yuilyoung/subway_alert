@@ -15,8 +15,8 @@ async function fixture(config={active:route}){
  const storage={getItem:async k=>data.get(k)??null,setItem:async(k,v)=>{data.set(k,v);}};
  const store=createStorage(storage);
  await store.writeConfig(config);
- const f={store,storage,alerts,time:start,stops:0};
- f.restart=()=>{f.send=createLocationTask({store,storage,now:()=>f.time,
+ const f={store,storage,alerts,time:start,elapsed:0,stops:0};
+ f.restart=()=>{f.send=createLocationTask({store,storage,now:()=>f.time,monotonicNow:()=>f.elapsed,
    notify:async(title,body)=>{alerts.push({title,body});},stopMonitoring:async()=>{f.stops++;}}).handleLocations;};
  f.restart();
  f.at=async(id,ms)=>{f.time=start+ms;await f.send([fix(id,f.time)]);};
@@ -80,6 +80,67 @@ test('conflicting fixes with the same latest timestamp cannot establish arrival'
  await f.send([fix('seolleung',f.time),fix('yeoksam',f.time)]);
  await held(f);
 });
+
+for(const commute of [false,true]){
+ const name=commute?'commute':'trip';
+ async function activeFixture(){
+  const f=commute
+    ? await fixture({automation:true,favorites:[{...route,enabled:true,
+      schedule:{days:[1],start:'07:00',end:'09:00'}}]})
+    : await fixture();
+  if(!commute)await f.at('samsung',0);
+  f.time=start+90000;
+  return f;
+ }
+
+ test(name+' cannot revive a fix already stale when the callback arrived',async()=>{
+  const f=await activeFixture();
+  const pending=f.send([fix(commute?'samsung':'seolleung',f.time-31000)]);
+  f.time-=2000;
+  await pending;
+  assert.equal(f.alerts.length,0);
+ });
+
+ test(name+' cannot revive a previously expired fix from a duplicate callback',async()=>{
+  const f=await activeFixture();
+  const sample=fix(commute?'samsung':'seolleung',f.time-31000);
+  await f.send([sample]);
+  f.time-=2000;
+  await f.send([sample]);
+  assert.equal(f.alerts.length,0);
+ });
+
+ test(name+' expires while awaiting storage even when the wall clock rolls back',async()=>{
+  const f=await activeFixture();
+  const read=f.store.readState;
+  f.store.readState=async()=>{
+   f.store.readState=read;
+   f.elapsed+=2100;
+   f.time-=2000;
+   return read();
+  };
+  await f.send([fix(commute?'samsung':'seolleung',f.time-29000)]);
+  assert.equal(f.alerts.length,0);
+ });
+
+ test(name+' blocks conflicting callbacks with the same timestamp and accepts a newer fix',async()=>{
+  const f=await activeFixture();
+  const target=commute?'samsung':'seolleung';
+  const read=f.store.readState;
+  let competing;
+  f.store.readState=async()=>{
+   f.store.readState=read;
+   competing=f.send([fix('yeoksam',f.time)]);
+   return read();
+  };
+  await f.send([fix(target,f.time)]);
+  await competing;
+  assert.equal(f.alerts.length,0);
+  f.time+=1000;
+  await f.send([fix(target,f.time)]);
+  assert.equal(f.alerts.length,1);
+ });
+}
 
 test('the current fix is rechecked after the final storage wait before notification',async()=>{
  const f=await fixture();

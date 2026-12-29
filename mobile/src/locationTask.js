@@ -48,19 +48,31 @@ function canNotify(route, progress, point, time) {
   return shouldAlert({target:route.previous,point,now:time,wasOutside});
 }
 
-function createLocationTask({storage, store, notify, stopMonitoring, now = Date.now}) {
+function createLocationTask({storage, store, notify, stopMonitoring, now = Date.now,
+  monotonicNow = () => performance.now()}) {
   // Expo can deliver another batch while an earlier callback is awaiting native I/O.
   // UI changes share this queue so a finishing trip cannot stop a newly started service.
   let pending = Promise.resolve();
-  let newestFix = -Infinity;
+  let newestFix = null;
+  const pendingFixes = new Map();
   function runExclusive(operation) {
     const result = pending.then(operation);
     pending = result.catch(() => {});
     return result;
   }
 
-  const suggestCommute=createCommuteSuggester({store,storage,stations,now:()=>new Date(now()),
-    isCurrentPoint:point=>point.timestamp>=newestFix,
+  function isFresh(point) {
+    const {receivedAt, receivedMonotonic, conflict} = point.fix;
+    const elapsed = Math.floor(monotonicNow() - receivedMonotonic);
+    return !conflict && usableLocation(point,receivedAt) &&
+      usableLocation(point,Math.max(now(),receivedAt+elapsed));
+  }
+
+  function isCurrentPoint(point) {
+    return point.fix === newestFix && isFresh(point);
+  }
+
+  const suggestCommute=createCommuteSuggester({store,storage,stations,now:()=>new Date(now()),isCurrentPoint,
     notify:()=>notify('출퇴근 경로 확인 (데모)','앱에서 경로와 탑승 방향을 확인한 뒤 직접 감시를 시작하세요.')});
 
   async function stopIfIdle() {
@@ -80,7 +92,7 @@ function createLocationTask({storage, store, notify, stopMonitoring, now = Date.
     try {
       const active=(await store.readState()).active;
       if (active?.id!==trip.id || active.from!==trip.from || active.to!==trip.to ||
-          point.timestamp<newestFix || !canNotify(route,progress,point,now())) {
+          !isCurrentPoint(point) || !canNotify(route,progress,point,now())) {
         await store.writeProgress(trip.id,progress);
         return;
       }
@@ -92,23 +104,17 @@ function createLocationTask({storage, store, notify, stopMonitoring, now = Date.
     await finish(trip.id,point.timestamp);
   }
 
-  async function processLocations(locations) {
-    if (!Array.isArray(locations) || !locations.length ||
-        locations.some(loc=>!Number.isFinite(loc?.timestamp))) return;
-    const currentTime = now();
-    const points = locations.map(loc => ({...loc?.coords, timestamp:loc?.timestamp}))
-      .sort((a,b) => a.timestamp - b.timestamp);
+  async function processLocations(points) {
+    if (!points.length || points.some(point=>!point.fix || point.fix.conflict)) return;
+    points.sort((a,b) => a.timestamp - b.timestamp);
     const latest=points[points.length-1];
     // Never fall back to a previous apparent arrival in a stale or ambiguous batch.
-    if (!usableLocation(latest,currentTime) ||
-        points.some((p,i)=>i>0 && p.timestamp===points[i-1].timestamp &&
-          (p.latitude!==points[i-1].latitude || p.longitude!==points[i-1].longitude ||
-           p.accuracy!==points[i-1].accuracy))) return;
+    if (!isFresh(latest)) return;
 
     const state = await store.readState();
     const trip = state.active;
     if (!trip) {
-      if (state.automation && latest.timestamp>=newestFix) await suggestCommute(latest);
+      if (state.automation && isCurrentPoint(latest)) await suggestCommute(latest);
       else await stopIfIdle();
       return;
     }
@@ -120,9 +126,9 @@ function createLocationTask({storage, store, notify, stopMonitoring, now = Date.
     if (progress.approachAt<trip.startedAt) delete progress.approachAt;
     let changed=false;
     for (const point of points) {
-      if (!usableLocation(point,now()) || point.timestamp < trip.startedAt ||
+      if (!isFresh(point) || point.timestamp < trip.startedAt ||
           point.timestamp <= progress.lastTimestamp) continue;
-      if (point.timestamp===latest.timestamp && point.timestamp>=newestFix && canNotify(route,progress,point,now()))
+      if (point.timestamp===latest.timestamp && isCurrentPoint(point) && canNotify(route,progress,point,now()))
         return sendOnce(trip,route,progress,point);
       updateApproach(route,progress,point);
       progress.lastTimestamp = point.timestamp;
@@ -130,15 +136,38 @@ function createLocationTask({storage, store, notify, stopMonitoring, now = Date.
     }
     if(changed)await store.writeProgress(trip.id,progress);
   }
+
   function handleLocations(locations) {
-    // Record timestamp only, before queueing. A later fix can arrive during a storage wait.
-    const latestAllowed=now()+5000;
-    if (newestFix>latestAllowed) newestFix=-Infinity;
-    if (Array.isArray(locations)) for (const loc of locations) {
-      if (Number.isFinite(loc?.timestamp) && loc.timestamp<=latestAllowed)
-        newestFix=Math.max(newestFix,loc.timestamp);
-    }
-    return runExclusive(() => processLocations(locations));
+    const receivedAt = now();
+    const receivedMonotonic = monotonicNow();
+    const latestAllowed = receivedAt + 5000;
+    if (newestFix?.sample.timestamp > latestAllowed) newestFix = null;
+    // Register fixes before queueing so overlapping callbacks can invalidate a pending send.
+    const points = (Array.isArray(locations) ? locations : []).map(loc => {
+      const sample = {...loc?.coords, timestamp:loc?.timestamp};
+      const {timestamp} = sample;
+      if (!Number.isFinite(timestamp)) return sample;
+      let fix = pendingFixes.get(timestamp);
+      if (!fix && newestFix?.sample.timestamp === timestamp) fix = newestFix;
+      if (!fix) fix = {sample, receivedAt, receivedMonotonic, conflict:false, pending:0};
+      if (sample.latitude !== fix.sample.latitude || sample.longitude !== fix.sample.longitude ||
+          sample.accuracy !== fix.sample.accuracy) fix.conflict = true;
+      fix.pending += 1;
+      pendingFixes.set(timestamp,fix);
+      if (timestamp <= latestAllowed && (!newestFix || timestamp > newestFix.sample.timestamp)) {
+        newestFix = fix;
+      }
+      return {...sample, fix};
+    });
+    return runExclusive(async () => {
+      try {
+        await processLocations(points);
+      } finally {
+        for (const {timestamp,fix} of points) {
+          if (fix && --fix.pending === 0) pendingFixes.delete(timestamp);
+        }
+      }
+    });
   }
   return {runExclusive,handleLocations};
 }
