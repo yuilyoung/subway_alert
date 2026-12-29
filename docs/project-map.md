@@ -42,6 +42,10 @@ flowchart LR
 
 [React Native 기술 결정](ADR-react-native.md) · [시험 발송과 출시 차단](test-delivery.md) · [12월 28일 PR 통합 내역](pr-integration-20261228.md)
 
+## 12월 29일 후속 검증
+
+로컬 기준은 `a5b533b4645fe16196c70918ee2d44c60f597043`이다. 서울 2호선 시험 앱의 [시설 바로가기](../ci/mobile/ui-regression.cjs), [지연·충돌 GPS](../mobile/test/gpsSafety.test.js), [CI 실행 시도 일치](../deploy/test_ci_bundle.py)를 회귀 대상으로 추가했다. [무정차 공지 인수 기준](route-notice-acceptance.md)은 별도의 설계 모의 검증이다. 서울 1호선 종각의 실제 운행 상태 입력 및 실제 기기 수신은 아직 검증 범위 밖이다.
+
 ## 검증 범위
 
 - [앱의 현재 진입점](../mobile/App.js)에서 주소 저장, 열차 조회와 선택, 시험 등록·상태·취소를 React 렌더러로 확인했다. 네이티브 모듈, 응답과 시계는 모의 입력이다.

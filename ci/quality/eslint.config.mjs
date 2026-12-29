@@ -39,6 +39,10 @@ export default [
     },
   },
   {
+    files: ["mobile/src/**"],
+    languageOptions: { globals: { performance: "readonly" } },
+  },
+  {
     files: [
       "mobile/test/**",
       "mobile/integration/**",
