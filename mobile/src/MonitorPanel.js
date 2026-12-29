@@ -45,17 +45,25 @@ function SampleCheck({check,earliestCheck,styles}){
   {!!automaticLabels[check.automatic]&&<Text style={styles.warning}>{automaticLabels[check.automatic]}</Text>}
  </>;
 }
+// Only initial registration may prompt. Settings can change during a session.
+async function notificationIssue(allowPrompt){
+ try{
+  let permission=await Notifications.getPermissionsAsync();
+  if(allowPrompt&&!permission?.granted)permission=await Notifications.requestPermissionsAsync();
+  if(permission?.granted!==true)return 'Android 알림 권한이 필요합니다.';
+  if(Platform.Version>=26){
+   const channel=await Notifications.getNotificationChannelAsync('subway-alerts');
+   if(!Number.isInteger(channel?.importance)||channel.importance<=Notifications.AndroidImportance.NONE)
+    return 'Android 설정에서 시험 알림 채널을 확인한 후 다시 시도하세요.';
+  }
+  return '';
+ }catch(_){return '기기 알림 설정을 확인할 수 없습니다. 잠시 후 다시 시도하세요.';}
+}
 async function deviceToken(verifySelection){
  if(Platform.OS!=='android')throw new Error('Android 기기에서만 FCM 시험을 지원합니다.');
  await Notifications.setNotificationChannelAsync('subway-alerts',{name:'시험 알림',importance:Notifications.AndroidImportance.HIGH,vibrationPattern:[0,500,250,500],lockscreenVisibility:Notifications.AndroidNotificationVisibility.PRIVATE});
- let permission=await Notifications.getPermissionsAsync();
- if(!permission.granted)permission=await Notifications.requestPermissionsAsync();
- if(!permission.granted)throw new Error('Android 알림 권한이 필요합니다.');
- if(Platform.Version>=26){
-  const channel=await Notifications.getNotificationChannelAsync('subway-alerts');
-  if(!channel || !Number.isInteger(channel.importance) || channel.importance<=Notifications.AndroidImportance.NONE)
-   throw new Error('Android 설정에서 시험 알림 채널을 확인한 후 다시 시도하세요.');
- }
+ const issue=await notificationIssue(true);
+ if(issue)throw new Error(issue);
  verifySelection();
  try {
   const value=await Notifications.getDevicePushTokenAsync();
@@ -162,6 +170,16 @@ export default function MonitorPanel({connection,train,sourceMode}){
   if(type==='retry'&&tokenChanged)throw new Error('기기 토큰이 바뀌었거나 확인되지 않습니다. 기존 감시를 종료하고 다시 시작하세요.');
   if(type==='test'&&current.phase==='PENDING')throw new Error('등록 결과를 먼저 조회해 주세요.');
   if(type==='test'&&!monitorAvailability(view).canTest)throw new Error('지금은 시험 알림을 보낼 수 없습니다. 상태를 새로고침하세요.');
+  if(type==='test'){
+   const issue=await notificationIssue(false);
+   if(issue){
+    setError('수동 시험 알림을 요청하지 않았습니다. '+issue+' 서버의 자동 시험 설정은 바꾸지 않았습니다.');
+    return;
+   }
+   // Settings reads are asynchronous. Recheck expiry and token rotation before sending.
+   if(!tokenRef.current||sessionRef.current!==current||!monitorAvailability(view).canTest)
+    throw new Error('지금은 시험 알림을 보낼 수 없습니다. 상태를 새로고침하세요.');
+  }
   const result=type==='cancel'?await flow.cancel(connectionRef.current):type==='retry'?await flow.retry(connectionRef.current):type==='status'?await flow.status(connectionRef.current):await monitorRequest(current.server,current,type,__DEV__,expoFetch,sessionAccessToken(current,connectionRef.current,__DEV__));
   setView(type==='cancel'?null:monitorView(result));
   if(type==='cancel'){sessionRef.current=null;setSession(null);tokenRef.current=null;setTokenChanged(false);

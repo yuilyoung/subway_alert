@@ -44,6 +44,7 @@ const fixtures = [
   "branch-guard",
   "junction-guard",
   "expiry",
+  "manual-permission",
   "history",
   "off-window",
   "fresh-refresh",
@@ -265,6 +266,14 @@ function makeNative(fixture) {
         sessionToken: request.headers["X-Session-Token"],
       });
     }
+    if (
+      fixture.name === "manual-permission" &&
+      url === sessions + "/" + id + "/test" &&
+      method === "POST"
+    ) {
+      calls.manual = (calls.manual || 0) + 1;
+      return reply({ ...session, deliveryStatus: "FCM_ACCEPTED" });
+    }
     if (url === sessions + "/" + id && method === "GET") {
       calls.status++;
       return reply({
@@ -341,6 +350,22 @@ const nodeText = (node) =>
 async function run(fixture) {
   const clock = createClock(serverTime + (fixture.skewMs || 0));
   const { native, calls, alerts, host } = makeNative(fixture);
+  const settings = { granted: false, importance: 6, prompts: 0 };
+  if (fixture.name === "manual-permission") {
+    Object.assign(native["expo-notifications"], {
+      getPermissionsAsync: async () => ({ granted: settings.granted }),
+      requestPermissionsAsync: async () => {
+        settings.prompts++;
+        settings.granted = true;
+        return { granted: true };
+      },
+      getNotificationChannelAsync: async (id) => {
+        assert.equal(id, "subway-alerts");
+        if (settings.failRead) throw Error("channel read failed");
+        return { importance: settings.importance };
+      },
+    });
+  }
   const App = loadApp(native, clock);
   let view;
   const screens = [],
@@ -439,6 +464,57 @@ async function run(fixture) {
     if (name === "off-window") {
       await press("관심 열차 보기");
       checks.visibleAfterJump = dump("jump").selected === 1;
+    }
+    if (name === "manual-permission") {
+      await fill("시험 이전역", "선릉");
+      await fill("시험 도착역", "역삼");
+      await press(registerLabel);
+      const confirm = alerts
+        .at(-1)
+        ?.actions?.find((a) => a.text === "시험 시작");
+      assert.ok(confirm);
+      await act(async () => {
+        await confirm.onPress();
+      });
+      checks.initialPrompt = settings.prompts === 1 && calls.post === 1;
+      const has = (text) =>
+        nodes("Text").some((n) => nodeText(n).includes(text));
+      async function blocked(reason) {
+        const before = calls.manual || 0;
+        await press("시험 알림 보내기");
+        return (
+          (calls.manual || 0) === before &&
+          has(reason) &&
+          has("수동 시험 알림을 요청하지 않았습니다") &&
+          has("시험 등록됨") &&
+          !calls.cancel
+        );
+      }
+      settings.granted = false;
+      checks.revoked = await blocked("Android 알림 권한이 필요합니다");
+      await press("상태 새로고침");
+      checks.canRead = calls.status === 1 && has("공개 샘플 일부 조회됨");
+      settings.granted = true;
+      settings.importance = native["expo-notifications"].AndroidImportance.NONE;
+      checks.channelOff = await blocked("Android 설정에서 시험 알림 채널");
+      settings.importance = 6;
+      settings.failRead = true;
+      checks.unavailable = await blocked("기기 알림 설정을 확인할 수 없습니다");
+      settings.failRead = false;
+      const before = calls.manual || 0;
+      await press("시험 알림 보내기");
+      checks.recovered =
+        calls.manual === before + 1 && has("기기 수신은 미확인");
+      settings.granted = false;
+      await press("시험 감시 종료");
+      checks.cancelled = calls.cancel === 1 && !!lookup(registerLabel);
+      checks.noNewPromptOrToken = settings.prompts === 1 && calls.token === 1;
+      return {
+        case: name,
+        pass: Object.values(checks).every(Boolean),
+        checks,
+        calls,
+      };
     }
     if (name === "conflict") {
       checks.noIncorrectLocation = !selected.observed.some((t) =>
