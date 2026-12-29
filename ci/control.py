@@ -140,11 +140,12 @@ def gate(root, env, jobs):
             and qa.get("repo") == REPO
             and qa.get("stage") == "qa"
             and qa.get("runtime") == "eclipse-temurin:17-jre-jammy"
-            and qa.get("tag") == f"subway-alert:ci-{src['sha']}-{src['run']}-{arch}"
+            and qa.get("tag") == f"subway-alert:ci-{src['sha']}-{src['run']}-{src['attempt']}-{arch}"
             and qa.get("checks") == list(REQUIRED_CHECKS)
             and qa.get("rollback") == "same-image-503"
             and qa.get("sha") == src["sha"]
             and qa.get("run") == src["run"]
+            and qa.get("attempt") == src["attempt"]
             and qa.get("jar_sha256") == artifacts["server"]["sha256"]["server.jar"]
             and re.fullmatch("sha256:[0-9a-f]{64}", qa.get("image_id", ""))
             and re.fullmatch("[0-9a-f]{64}", qa.get("tar_sha256", "")),

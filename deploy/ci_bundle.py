@@ -71,10 +71,22 @@ def digest(path):
 def identity(args):
     require(re.fullmatch('[a-f0-9]{40}', args.sha) and re.fullmatch('[1-9][0-9]{0,19}', args.run)
             and args.arch in ('amd64', 'arm64'), 'identity')
+    attempt = args.attempt
+    require((args.local_jdk and attempt is None)
+            or (isinstance(attempt, str) and re.fullmatch('[1-9][0-9]{0,19}', attempt)),
+            'attempt')
     profile = 'local-jdk' if args.local_jdk else 'ci'
-    tag = f'subway-alert:{profile}-{args.sha}-{args.run}-{args.arch}'
-    return dict(repo=REPO, sha=args.sha, run=args.run, arch=args.arch, tag=tag,
-                runtime=CACHED_JDK if args.local_jdk else RUNTIME)
+    run_identity = f'{args.run}-{attempt}' if attempt is not None else args.run
+    tag = f'subway-alert:{profile}-{args.sha}-{run_identity}-{args.arch}'
+    record = dict(repo=REPO, sha=args.sha, run=args.run, arch=args.arch, tag=tag,
+                  runtime=CACHED_JDK if args.local_jdk else RUNTIME)
+    if attempt is not None:
+        record['attempt'] = attempt
+    return record
+
+
+def labels_for(record):
+    return (*LABELS, 'attempt') if 'attempt' in record else LABELS
 
 
 def sums(folder):
@@ -103,18 +115,19 @@ def verify(args):
     return record
 
 
-def inspect_image(tag):
+def inspect_image(tag, labels):
     fmt = '{{.Id}}|{{.Os}}|{{.Architecture}}|{{.Config.User}}|' + '|'.join(
-        '{{index .Config.Labels "subway.' + key + '"}}' for key in LABELS)
+        '{{index .Config.Labels "subway.' + key + '"}}' for key in labels)
     values = docker('image', 'inspect', '--format', fmt, tag).split('|')
-    require(len(values) == 4 + len(LABELS) and values[1] == 'linux'
+    require(len(values) == 4 + len(labels) and values[1] == 'linux'
             and values[3] == '10001:10001', 'runtime-policy')
-    return dict(image_id=values[0], arch=values[2], **dict(zip(LABELS, values[4:])))
+    return dict(image_id=values[0], arch=values[2], **dict(zip(labels, values[4:])))
 
 
 def verify_image(record):
-    actual = inspect_image(record['tag'])
-    require(all(actual[k] == record[k] for k in (*LABELS, 'image_id', 'arch')), 'image-identity')
+    labels = labels_for(record)
+    actual = inspect_image(record['tag'], labels)
+    require(all(actual[k] == record[k] for k in (*labels, 'image_id', 'arch')), 'image-identity')
 
 
 def build(args):
@@ -130,10 +143,10 @@ def build(args):
             require('BOOT-INF/classes/com/subwayalert/server/SubwayAlertApplication.class' in z.namelist()
                     and 'org/springframework/boot/loader/launch/JarLauncher.class' in z.namelist(), 'server-jar')
         meta['jar_sha256'] = digest(jar)
-        flags = [arg for key in LABELS for arg in ('--label', 'subway.' + key + '=' + meta[key])]
+        flags = [arg for key in labels_for(meta) for arg in ('--label', 'subway.' + key + '=' + meta[key])]
         docker('build', '--network=none', '--platform=linux/' + args.arch,
                '--build-arg', 'RUNTIME=' + meta['runtime'], *flags, '--tag', meta['tag'], tmp, timeout=480)
-    meta['image_id'] = inspect_image(meta['tag'])['image_id']
+    meta['image_id'] = inspect_image(meta['tag'], labels_for(meta))['image_id']
     verify_image(meta)
     archive = args.bundle / 'candidate.tar'
     docker('save', '--output', str(archive), meta['tag'], timeout=300)
@@ -277,6 +290,7 @@ def main():
     parser.add_argument('--bundle', type=Path, required=True)
     parser.add_argument('--sha', required=True)
     parser.add_argument('--run', required=True)
+    parser.add_argument('--attempt', help='Required for CI bundles. Legacy local JDK bundles omit it.')
     parser.add_argument('--arch', choices=['amd64', 'arm64'], required=True)
     parser.add_argument('--local-jdk', action='store_true', help='Exercise cached JDK locally, never a CI JRE artifact')
     args = parser.parse_args()

@@ -100,6 +100,7 @@ def policy(text):
             "arch: amd64" in job
             and "arch: arm64" in job
             and "verify server verified" in job
+            and '--attempt "$GITHUB_RUN_ATTEMPT"' in job
             and "image-${{ matrix.arch }}-${{ github.run_id }}-${{ github.run_attempt }}"
             in job,
             "missing platform",
@@ -135,6 +136,7 @@ class PolicyTest(unittest.TestCase):
             ("ci_bundle.py qa", "ci_bundle.py build"),
             ("NEEDS_JSON:", "IGNORED:"),
             ("arch: arm64", "arch: amd64"),
+            ('--attempt "$GITHUB_RUN_ATTEMPT"', ''),
             ("if-no-files-found: error", "if-no-files-found: warn"),
             ("pull_request:", "pull_request_target:"),
             ("runs-on: ubuntu-latest", "runs-on: self-hosted"),

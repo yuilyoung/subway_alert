@@ -20,7 +20,7 @@ class BundleTest(unittest.TestCase):
         temp = TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
-        self.args = argparse.Namespace(bundle=self.root, sha='a' * 40, run='42', arch='amd64',
+        self.args = argparse.Namespace(bundle=self.root, sha='a' * 40, run='42', attempt='1', arch='amd64',
                                        jar=self.root / 'verified.jar', local_jdk=False)
         self.args.jar.write_bytes(b'verified')
         (self.root / 'candidate.tar').write_bytes(b'image')
@@ -31,12 +31,28 @@ class BundleTest(unittest.TestCase):
 
     def test_exact_identity_and_jar_required_when_supplied(self):
         self.assertEqual(ci.verify(self.args), self.record)
-        for key, changed in [('sha', 'c' * 40), ('run', '43'), ('arch', 'arm64'), ('local_jdk', True)]:
+        for key, changed in [('sha', 'c' * 40), ('run', '43'), ('attempt', '2'), ('arch', 'arm64'), ('local_jdk', True)]:
             with self.subTest(key=key), patch.object(self.args, key, changed), self.assertRaises(ci.Failure):
                 ci.verify(self.args)
         self.args.jar.write_bytes(b'other build')
         with self.assertRaises(ci.Failure):
             ci.verify(self.args)
+
+    def test_ci_attempt_required_and_legacy_local_jdk_preserved(self):
+        with patch.object(self.args, 'attempt', None):
+            with self.assertRaisesRegex(ci.Failure, 'attempt'):
+                ci.identity(self.args)
+            with patch.object(self.args, 'local_jdk', True):
+                legacy = ci.identity(self.args)
+                self.assertNotIn('attempt', legacy)
+                self.assertNotIn('attempt', ci.labels_for(legacy))
+                self.assertEqual(legacy['tag'], 'subway-alert:local-jdk-' + 'a' * 40 + '-42-amd64')
+
+    def test_other_attempt_stops_before_docker_load(self):
+        with patch.object(self.args, 'attempt', '2'), patch.object(ci, 'docker') as engine:
+            with self.assertRaisesRegex(ci.Failure, 'provenance'):
+                ci.load(self.args)
+            engine.assert_not_called()
 
     def test_modified_tar_or_manifest_stops_before_load(self):
         for name in ['candidate.tar', 'manifest.json', 'SHA256SUMS']:
@@ -71,7 +87,7 @@ class BundleTest(unittest.TestCase):
             engine.assert_not_called()
 
     def test_loaded_id_and_labels_checked_separately(self):
-        for name in ['image_id', 'arch', 'jar_sha256', 'sha', 'run', 'runtime']:
+        for name in ['image_id', 'arch', 'jar_sha256', 'sha', 'run', 'attempt', 'runtime']:
             with self.subTest(name=name), patch.object(ci, 'inspect_image',
                     return_value=self.record | {name: 'unexpected'}), self.assertRaises(ci.Failure):
                 ci.verify_image(self.record)
