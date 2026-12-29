@@ -57,6 +57,20 @@ class FirebaseNotificationGatewayTest {
     assertEquals("com.yuilyoung.subwayalert", root.path("android").path("restricted_package_name").asText());
   }
 
+  @Test void shortBudgetSurvivesFirebaseSerializationAndInvalidBudgetsNeverReachTransport() throws Exception {
+    AtomicReference<FirebaseNotificationGateway.Envelope> captured = new AtomicReference<>();
+    var gateway = new FirebaseNotificationGateway(captured::set);
+    for (long ttl : new long[]{0, 999, 1_001, 31_000}) {
+      assertEquals(NotificationGateway.Result.FAILED, gateway.send("token", "역삼", "선릉", "TEST", ttl));
+    }
+    assertNull(captured.get());
+    assertEquals(NotificationGateway.Result.ACCEPTED, gateway.send("token", "역삼", "선릉", "TEST", 2_000));
+    String json = com.google.api.client.json.gson.GsonFactory.getDefaultInstance()
+        .toString(FirebaseNotificationGateway.toMessage(captured.get()));
+    var root = new tools.jackson.databind.ObjectMapper().readTree(json);
+    assertEquals("2s", root.path("android").path("ttl").stringValue());
+  }
+
   @Test void firebaseHttpHasBoundedConnectReadAndWriteTimeouts() {
     var credential = com.google.auth.oauth2.GoogleCredentials.create(
         new com.google.auth.oauth2.AccessToken("example", new java.util.Date(System.currentTimeMillis() + 60000)));

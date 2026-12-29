@@ -17,7 +17,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 class MonitorControllerTest {
  @Test void fakeSampleProviderMatchesOneSessionAndStatusReportsTestDelivery() throws Exception {
   var sends=new java.util.concurrent.atomic.AtomicInteger();
-  NotificationGateway gateway=new NotificationGateway(){public boolean available(){return true;}public Result send(String t,String p,String d,String m){sends.incrementAndGet();return Result.ACCEPTED;}};
+  NotificationGateway gateway=new NotificationGateway(){public boolean available(){return true;}public Result send(String t,String p,String d,String m,long ttlMillis){sends.incrementAndGet();return Result.ACCEPTED;}};
   Instant now=Instant.parse("2026-10-27T12:00:00Z");
   var service=new MonitorService(gateway,Clock.fixed(now,ZoneOffset.UTC),600);
   var mvc=MockMvcBuilders.standaloneSetup(new MonitorController(service)).addFilters(new ApiAccessFilter("abcdefghijklmnopqrstuvwxyzABCDEF")).defaultRequest(get("/").header("Authorization","Bearer abcdefghijklmnopqrstuvwxyzABCDEF")).build();
@@ -30,7 +30,7 @@ class MonitorControllerTest {
   org.junit.jupiter.api.Assertions.assertEquals(1,sends.get());
  }
  @Test void apiRequiresSecretAndNeverReturnsItOrFcmTokenAfterCreation() throws Exception {
-  NotificationGateway gateway=new NotificationGateway(){public boolean available(){return true;}public Result send(String t,String p,String d,String m){return Result.ACCEPTED;}};
+  NotificationGateway gateway=new NotificationGateway(){public boolean available(){return true;}public Result send(String t,String p,String d,String m,long ttlMillis){return Result.ACCEPTED;}};
   var service=new MonitorService(gateway,Clock.fixed(Instant.parse("2026-10-27T12:00:00Z"),ZoneOffset.UTC),600);
   var mvc=MockMvcBuilders.standaloneSetup(new MonitorController(service)).addFilters(new ApiAccessFilter("abcdefghijklmnopqrstuvwxyzABCDEF")).defaultRequest(get("/").header("Authorization","Bearer abcdefghijklmnopqrstuvwxyzABCDEF")).build();
   String request="{\"lineId\":\"2\",\"trainId\":\"0202\",\"direction\":\"INNER\",\"previousStation\":\"선릉\",\"destinationStation\":\"삼성\",\"fcmToken\":\"sensitive-token\",\"mode\":\"TEST\"}";

@@ -63,13 +63,13 @@ python3 deploy/smoke_compose.py --report artifacts/docker-smoke.json
 | 직접 열차 조회 | 모든 키 합계 6회/분, 서울 날짜 하루 240회 |
 | TEST 감시 공유 폴링 | 별도 서울 날짜 하루 600회 |
 
-분 한도는 token bucket으로 연속 보충됩니다. 요청 예산 초과는 429와 양의 정수 초 단위 `Retry-After`를 반환합니다. 직접 조회와 감시 폴링은 별도 예산이므로 외부 서울 API 요청은 sample 모드에서 합계 최대 840회/일/프로세스입니다. 예산과 세션은 메모리에만 있고 서버 재시작 시 초기화됩니다. 인스턴스를 늘리면 예산도 늘어나므로 운영 과금 상한이나 분산 쿼터가 아닙니다.
+분 한도는 token bucket으로 연속 보충됩니다. 요청 예산 초과는 429와 양의 정수 초 단위 `Retry-After`를 반환합니다. 직접 조회와 감시 폴링은 별도 예산이므로 외부 서울 API 요청은 sample 모드에서 합계 최대 840회/일/프로세스입니다. 기본 모드의 예산과 세션은 메모리에만 있고 서버 재시작 시 초기화됩니다. [PostgreSQL 선택 시](durable-receipts.md) 등록·취소 기록이 남으며 예산은 초기화됩니다. 인스턴스를 늘리면 예산도 늘어나므로 운영 과금 상한이나 분산 쿼터가 아닙니다.
 
 앱의 연결 화면에서 HTTPS origin과 전달받은 API 키를 입력·저장합니다. 키는 SecureStore에 보관하며 origin 변경 시 키를 비우고 이전 응답을 무효화합니다. 감시에는 등록 당시 origin·API 키·세션 토큰을 함께 저장해 주소가 바뀌어도 기존 비밀을 새 주소에 보내지 않습니다. 취소가 확인되기 전에는 기존 기록을 지우지 않습니다. Metro의 루프백·에뮬레이터 HTTP 개발 예외는 [모바일 안내](../mobile/README.md)에 한정합니다.
 
 이 키는 신뢰한 개발 기기의 접근 수단이며 일반 사용자 로그인이나 FCM 기기 소유 증명이 아닙니다. 공용 키를 APK에 내장하지 않습니다. 회수할 키를 서버 목록에서 제거한 뒤 `docker compose --env-file .env up -d --force-recreate backend`로 새 환경을 적용합니다. 키 파일은 0600 권한을 유지하고, 유출 키는 새로 생성해 교체합니다. 회수 후 기존 감시 취소가 실패할 수 있으며 서버 세션은 최대 2시간 후 만료됩니다. 사용자 계정, 영속·분산 쿼터, 동시 작업 제한, 에지 DDoS 방어, 멱등 등록·복구는 운영 전 후속 조건입니다.
 
-직접 조회 240회는 클라이언트 요청의 허용 횟수입니다. 실키 LIVE 조회 한 번은 최대 5페이지의 서울 API 호출을 수행할 수 있어 외부 호출 840회 상한은 sample 모드에만 해당합니다. 실키의 통합 외부 호출 예산은 후속 구현이 필요합니다.
+실키 LIVE 조회는 한 요청에 최대 5페이지입니다. 직접 조회 240회와 별도로 [실키 요청 예산](../server/README.md#live-page-budget)을 서울 날짜 기준 프로세스당 하루 1,000페이지로 제한합니다.
 
 ## Cloudflare Tunnel은 아직 활성화하지 않음
 
@@ -101,3 +101,11 @@ Docker 검증 다음에는 Firebase 설정을 포함해 앱을 다시 빌드하�
 - [Dockerfile USER와 HEALTHCHECK](https://docs.docker.com/reference/dockerfile/)
 - [Cloudflare Tunnel 설정](https://developers.cloudflare.com/tunnel/get-started/)
 - [Cloudflare Tunnel 로컬 설정과 catch-all 규칙](https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/do-more-with-tunnels/local-management/configuration-file/)
+
+## 실행 전에 확인할 기본값
+
+저장소 최상위에서 `python3 -IBS deploy/preflight.py`를 실행합니다. `TEST PASS`는 검토한 두 Compose 템플릿과 인증·쿼터·시험 감시·Firebase 빌드의 소스 표식이 일치한다는 뜻입니다. 실제 환경 변수와 비밀은 읽지 않습니다. 문서화한 레이아웃이 바뀌면 수동 재검토가 필요하며, 실행 중인 컨테이너나 네트워크 노출까지 확인하지는 않습니다.
+
+`python3 -IBS deploy/preflight.py --require-release --json`은 출시 전제조건을 출력하고 현재 시험 전용 버전에서 종료 코드 1을 반환합니다. 실제 기기 수신, 운영 키·시간대·탑승·경로 검증, 프로세스 간 예산과 비용 승인 전까지는 `RELEASE BLOCKED`를 유지합니다.
+
+[전송·쿼터 운영 체크리스트](test-delivery.md)와 [실행 계획](../PLAN.md)을 확인합니다. 정적 검사에 전송 작업 한도와 HTTPS·리디렉션 거부 표식이 포함됩니다. 120초 간격과 60초 마감의 공백, 동시 수요 초과는 차단 사유입니다. 실제 환경 확인은 승인된 배포 창에서 별도로 수행합니다.

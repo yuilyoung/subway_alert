@@ -81,6 +81,37 @@ class RuntimePolicyTests(unittest.TestCase):
 
 
 class SharedHttpSmokeTests(unittest.TestCase):
+    def test_packaged_auth_smoke_always_uses_isolated_memory_test_runtime(self):
+        hostile = {
+            'PATH': '/fixture/bin', 'JAVA_HOME': '/fixture/jdk', 'LANG': 'C.UTF-8',
+            'MONITOR_STORE': 'postgres', 'MONITOR_DB_URL': 'jdbc:postgresql://live/production',
+            'MONITOR_DB_USER': 'live-user', 'MONITOR_DB_PASSWORD': 'live-password',
+            'FCM_ENABLED': 'true', 'SEOUL_SUBWAY_KEY': 'live-provider-key',
+            'SPRING_APPLICATION_JSON': '{"MONITOR_STORE":"postgres","FCM_ENABLED":true}',
+            'SPRING_CONFIG_LOCATION': 'https://live/config.properties',
+            'SPRING_CONFIG_IMPORT': 'https://live/extra.properties',
+            'SPRING_PROFILES_ACTIVE': 'production',
+            'JAVA_TOOL_OPTIONS': '-DFCM_ENABLED=true', 'JDK_JAVA_OPTIONS': '-DMONITOR_STORE=postgres',
+            '_JAVA_OPTIONS': '-Dserver.address=0.0.0.0',
+            'FIREBASE_CREDENTIALS': '/live/credential.json', 'UNRELATED_PRIVATE_SETTING': 'live-secret',
+        }
+        with patch.dict(os.environ, hostile, clear=True),              patch.object(api_smoke.subprocess, 'Popen') as popen,              patch.object(api_smoke, 'request', return_value=(200, {}, b'{}')):
+            popen.return_value.poll.return_value = None
+            with api_smoke.server(Path('fixture.jar'), 'fixture-api-token'):
+                pass
+        launched = popen.call_args.kwargs['env']
+        self.assertEqual(launched['MONITOR_STORE'], 'memory',
+                         'authentication smoke must never bootstrap an ambient database')
+        self.assertFalse(any(name.startswith(('SPRING_', 'MONITOR_DB_')) for name in launched))
+        self.assertTrue(all(name not in launched for name in (
+            'JAVA_TOOL_OPTIONS', 'JDK_JAVA_OPTIONS', '_JAVA_OPTIONS',
+            'FIREBASE_CREDENTIALS', 'UNRELATED_PRIVATE_SETTING')))
+        self.assertEqual(launched['PATH'], hostile['PATH'])
+        self.assertEqual(launched['JAVA_HOME'], hostile['JAVA_HOME'])
+        self.assertEqual(launched['FCM_ENABLED'], 'false')
+        self.assertEqual(launched['SEOUL_SUBWAY_KEY'], 'sample')
+        self.assertEqual(launched['SERVER_ADDRESS'], '127.0.0.1')
+
     def test_registration_check_rejects_a_server_without_cancel_before_create(self):
         self.assertTrue(callable(getattr(api_smoke, 'check_registration_recovery', None)),
                         'packaged server must verify the registration recovery contract')
@@ -120,10 +151,11 @@ raise SystemExit(1)
 class DockerBoundary:
     """Replace only the unavailable engine; leave lifecycle/files/report code real."""
 
-    def __init__(self, fail=None, bad_runtime=False, engine_version='28.3.3'):
+    def __init__(self, fail=None, bad_runtime=False, engine_version='28.3.3', wrong_image_at=None):
         self.fail = fail
         self.engine_version = engine_version
         self.bad_runtime = bad_runtime
+        self.wrong_image_at = wrong_image_at
         self.commands = []
         self.project = None
         self.tag = None
@@ -185,6 +217,8 @@ class DockerBoundary:
             elif 'up' in command:
                 if '--wait' not in command or '--wait-timeout' not in command:
                     raise AssertionError('startup did not require Docker health')
+                if '--no-build' not in command or command[command.index('--pull') + 1] != 'never':
+                    raise AssertionError('startup could replace the image')
                 self.active = True
                 self.phases.append(bool(values['SUBWAY_API_TOKENS']))
                 if self.phases[-1] and '--force-recreate' not in command:
@@ -201,6 +235,8 @@ class DockerBoundary:
             if '--format' not in command:
                 raise AssertionError('full container inspect is forbidden')
             details = runtime_fixture(self.port)
+            phase = 'restart' if self.restarts else 'keyed' if self.phases[-1] else 'unconfigured'
+            details['image_id'] = 'sha256:' + ('a' if phase == self.wrong_image_at else 'f') * 64
             if self.bad_runtime:
                 details['readonly'] = False
             output = json.dumps(details)
@@ -266,6 +302,7 @@ class ComposeLifecycleTests(unittest.TestCase):
         self.assertEqual(result, 0)
         self.assertEqual(report['status'], 'passed')
         self.assertEqual(report['cleanup']['status'], 'passed')
+        self.assertEqual(report['image_id'], 'sha256:' + 'f' * 64)
         self.assertFalse(boundary.active)
         self.assertFalse(boundary.image_exists)
         self.assertEqual(boundary.builds, 1)
@@ -285,6 +322,18 @@ class ComposeLifecycleTests(unittest.TestCase):
         self.assertFalse(boundary.active)
         self.assertFalse(boundary.image_exists)
         self.assertEqual(keyed, 0)
+
+    def test_different_runtime_image_is_rejected_before_http_checks(self):
+        for phase, http_counts in (
+            ('unconfigured', (0, 0)), ('keyed', (1, 0)), ('restart', (1, 1)),
+        ):
+            with self.subTest(phase=phase):
+                boundary = DockerBoundary(wrong_image_at=phase)
+                result, report, unconfigured, keyed = self.run_fixture(boundary)
+                self.assertEqual(result, 1)
+                self.assertEqual(report['failures'], [phase + '-runtime'])
+                self.assertEqual(report['cleanup']['status'], 'passed')
+                self.assertEqual((unconfigured, keyed), http_counts)
 
     def test_build_failure_still_attempts_isolated_project_cleanup(self):
         boundary = DockerBoundary(fail='build')

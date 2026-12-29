@@ -58,20 +58,17 @@ adb reverse tcp:18080 tcp:18080
 
 Metro를 실행해 둔 상태로 앱의 서버 주소에 `http://127.0.0.1:18080`을 입력합니다.
 
-**독립 ARM64 APK**를 쓸 때는 기기가 신뢰하는 인증서가 있는 기존 HTTPS origin을 이 백엔드로 연결해야 합니다. Mac에 GitHub CLI(`gh`)로 로그인한 뒤, 아래 명령으로 Android 클라이언트 파일을 검증해 repository Actions secret에 등록하고 수동 빌드를 실행할 수 있습니다. `main`에 `firebase_android` 입력이 포함된 CI가 있어야 합니다.
-
-```sh
-android_json='/실제/경로/Android/google-services.json'
-repo='yuilyoung/subway_alert'
-gh auth status && python3 -c 'import base64, pathlib, sys; from deploy.prepare_android_firebase import client_config; client_config(base64.b64encode(pathlib.Path(sys.argv[1]).read_bytes()).decode("ascii"))' "$android_json" && \
-  base64 -i "$android_json" | gh secret set FIREBASE_ANDROID_CONFIG_BASE64 --repo "$repo" && \
-  gh workflow run ci.yml --repo "$repo" --ref main -f firebase_android=true
-```
-
-GitHub Actions의 해당 CI 실행에서 `subway-alert-firebase-test-arm64-<run_number>` Artifact를 내려받아 압축을 풀고 기기에 APK를 설치합니다. 이 secret에는 `com.yuilyoung.subwayalert`용 Android 클라이언트 설정만 올립니다. 서버 서비스 계정과 서울 키는 Mac에 둡니다. [Android 빌드 안내](../mobile/README.md)
+**독립 ARM64 APK**의 시험에는 기기가 신뢰하는 기존 HTTPS origin과 승인된 시험 전용 설정이 필요합니다. [Actions 검증](../mobile/README.md)은 일반 시험 APK만 저장합니다. FCM 수신 시험에는 지정 기기와 수신 동의, 별도로 승인된 동일 Firebase 시험 프로젝트의 클라이언트 설정으로 앞 단계의 로컬 Android 빌드를 사용합니다. 비공개인 새 빌드 사본에서 같은 설정을 사용해 `android` 디렉터리의 `./gradlew :app:assembleRelease -PreactNativeArchitectures=arm64-v8a`를 실행하고 기기용 파일을 내부에서만 취급하세요. 별도 승인 전에는 실제 송수신이나 LIVE 조회를 진행하지 않습니다.
 
 1. 앱의 서버 연결 화면에 해당 빌드의 origin과 `device.env`의 참가자용 키 하나를 저장하고 Android 알림 권한을 허용합니다. **2호선 열차 조회**를 눌러 **서울시 공개 샘플** 표시(`SAMPLE`)에서 정보 시각이 최근 60초 이내인 일반 열차를 선택하고 서로 다른 직전역·목적지를 입력해 시험 감시를 시작합니다. 최신 일반 열차가 없으면 잠시 후 조회하세요.
 2. **시험 알림 보내기**를 누른 뒤 앱의 **FCM 서버가 전송 요청을 수락함** 표시(`FCM_ACCEPTED`)와 휴대폰의 실제 알림 표시 시각을 각각 확인합니다. `UNAVAILABLE`이면 서버 파일과 프로젝트 설정을, `FAILED`이면 해당 프로젝트의 FCM 전송 권한과 기기 등록 상태를 확인합니다. 시험 종료 후 **시험 감시 종료**를 누릅니다.
+
+### 승인된 TEST 기기에서 만료 경계 확인
+
+- 서버 커밋, APK SHA-256, JAR SHA-256 또는 컨테이너 이미지의 불변 digest, 패키지와 앱 버전, 기기 Android 버전을 기록합니다. 수동 시험 알림은 HIGH·**30초 TTL**로 구성합니다. 자동 시험 알림은 관측 후 60초와 세션 만료 중 빠른 시각을 마감으로 적용하고, 서버가 벽시계·단조 시계의 남은 시간에서 1초를 빼고 초 단위로 내림합니다. TTL은 최대 30초이며 남은 시간이 2초 미만이면 전송 요청을 생략합니다. 사용 빌드에서 수동 30초, 자동 2초 등 실제 직렬화 값을 확인합니다.
+- 소유자가 승인한 시험 프로젝트와 전용 수신 기기에서만 수행합니다. 먼저 기기를 네트워크에서 분리합니다. 서버의 TEST fixture로 식별 가능한 합성 알림 한 건을 만들고 서버가 `FCM_ACCEPTED`를 기록한 시각부터 **45초 이상** 오프라인을 유지합니다. 재연결 후 같은 건이 표시되지 않는지 알림 목록과 시각을 기록합니다.
+- 같은 설정으로 기기가 온라인일 때 별도 식별자의 새 TEST 알림을 한 건 보내 표시되는지 확인합니다. 오래된 건이 다시 표시되거나 새 대조군이 도착하지 않으면 만료 시험을 통과 처리하지 않습니다. 앱 전경·백그라운드 조건을 각각 기록합니다. 공급자 수락은 단말 표시 증거와 별개입니다. 원문 자격 증명, 등록 토큰과 사용자 동선은 증거에 포함하지 않습니다.
+- 자동 시험은 59초 관측을 서버의 오프라인 전송 대역에 넣어 호출 0건을 먼저 확인합니다. 기기 수신 시험에서는 같은 형식의 신선한 자동 대조군과 권한·잠금·오프라인 복귀 조건을 따로 기록합니다. 서버의 한 번 호출과 SDK의 HTTP 시도 횟수는 다를 수 있습니다. Firebase Admin SDK 9.12의 503 재시도와 백그라운드의 OS 표시까지 확인하기 전에는 관측 마감 이후 표시를 막았다고 판단하지 않습니다.
 
 ## 4. 서울 발급 키로 한 번 조회
 

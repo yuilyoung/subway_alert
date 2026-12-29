@@ -46,7 +46,7 @@ class MonitorRegistrationRecoveryTest {
     final AtomicInteger sends=new AtomicInteger();
     final MonitorService service=new MonitorService(new NotificationGateway(){
       public boolean available(){return true;}
-      public Result send(String token,String previous,String destination,String mode){sends.incrementAndGet();return Result.ACCEPTED;}
+      public Result send(String token,String previous,String destination,String mode,long ttlMillis){sends.incrementAndGet();return Result.ACCEPTED;}
     },clock,600);
     final MockMvc mvc=MockMvcBuilders.standaloneSetup(new MonitorController(service))
       .setMessageConverters(new org.springframework.http.converter.json.JacksonJsonHttpMessageConverter())

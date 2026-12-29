@@ -75,6 +75,29 @@ class ApiAccessQuotaTest {
     assertEquals(204,request("GET","/api/live/trains",KEY).getStatus());
   }
 
+  @Test void aSeoulMidnightClockCorrectionCannotRefillEitherDay() throws Exception {
+    var path="/api/live/trains";
+    assertEquals(204,request("GET",path,KEY).getStatus());
+    var previous=wall.now;
+    wall.now=previous.plusSeconds(1);
+    assertEquals(204,request("HEAD",path,OTHER).getStatus());
+    wall.now=previous.plusMillis(975);
+    var rolledBack=request("GET",path,KEY);
+    wall.now=previous.plusSeconds(1);
+    for(int i=1;i<240;i++){
+      elapsed.addAndGet(10_000_000_000L);
+      assertEquals(204,request("GET",path,KEY).getStatus());
+    }
+    var depleted=request("HEAD",path,OTHER);
+    wall.now=previous;
+    var depletedRollback=request("GET",path,OTHER);
+    assertAll(
+        ()->assertLimited(rolledBack,"1"),
+        ()->assertLimited(depleted,"86400"),
+        ()->assertLimited(depletedRollback,"86401"),
+        ()->assertEquals(241,reachedController.get()));
+  }
+
   @Test void noncanonicalPathsCannotAliasControllersAndBypassTheirQuotas() throws Exception {
     for(String path:new String[]{"/api/live/trains;ignored","/api/track;ignored","/api/%74rack","/api//track","/api/./track","/api/a/../track","/api\\track"})
       assertEquals(400,request("POST",path,KEY).getStatus());

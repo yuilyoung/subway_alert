@@ -34,3 +34,44 @@ test('invalid stored favorites cannot crash the route screen when restored', asy
   await assert.rejects(()=>store.readState());
  }
 });
+
+const {progressKey}=require('../src/storage');
+const validRoute={from:'samsung',to:'gyodae',schedule:{days:[1],start:'07:00',end:'09:00'}};
+test('state includes favorites and automation saved while completed progress resolves',async()=>{
+ const map=new Map();
+ const latest={favorites:[{...validRoute,id:'edited',enabled:false}],automation:false,active:{id:'old'}};
+ let store;
+ const mem={
+  async getItem(key){
+   const value=map.get(key)||null;
+   if(key===progressKey('old'))await store.writeConfig(latest);
+   return value;
+  },
+  setItem:async(key,value)=>map.set(key,value)
+ };
+ store=createStorage(mem);
+ await store.writeConfig({favorites:[{...validRoute,id:'original'}],automation:true,active:{id:'old'}});
+ await store.writeProgress('old',{completed:true});
+ assert.deepEqual(await store.readState(),{
+  favorites:[{...validRoute,id:'edited',enabled:false}],automation:false,active:null
+ });
+ assert.deepEqual(await store.readConfig(),latest);
+});
+test('old trip completion preserves a new active trip saved during progress resolution',async()=>{
+ const map=new Map();
+ const latest={favorites:[{...validRoute,id:'latest'}],automation:false,active:{id:'new',from:'samsung',to:'gangnam'}};
+ let store;
+ const mem={
+  async getItem(key){
+   const value=map.get(key)||null;
+   if(key===progressKey('old'))await store.writeConfig(latest);
+   return value;
+  },
+  setItem:async(key,value)=>map.set(key,value)
+ };
+ store=createStorage(mem);
+ await store.writeConfig({favorites:[{...validRoute,id:'original'}],automation:true,active:{id:'old'}});
+ await store.writeProgress('old',{completed:true});
+ assert.deepEqual(await store.readState(),latest);
+ assert.deepEqual(await store.readConfig(),latest);
+});

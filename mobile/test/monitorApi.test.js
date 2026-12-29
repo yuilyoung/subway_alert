@@ -36,6 +36,11 @@ test('test result preserves only recognized delivery and polling states',async()
  assert.equal(out.deliveryStatus,'FCM_ACCEPTED');assert.equal(out.pollStatus,'SAMPLE_PARTIAL');
  await assert.rejects(()=>monitorRequest('https://example.com',sess,'status',false,async()=>reply({id:ID,mode:'TEST',expiresAt:'2026-10-27T02:00:00Z',status:'TRACKING',deliveryStatus:'SECRET',pollStatus:'SAMPLE_PARTIAL'})));
 });
+test('restored cancelled monitor preserves unknown delivery result after restart',async()=>{
+ const session={...identity,server:'https://example.com',accessToken:KEY};
+ const result=await monitorRequest(session.server,session,'status',false,async()=>reply({id:ID,mode:'TEST',expiresAt:'2026-10-27T02:00:00Z',status:'CANCELLED',deliveryStatus:'UNKNOWN',pollStatus:'NOT_POLLED'}));
+ assert.deepEqual(result,{status:'CANCELLED',mode:'TEST',expiresAt:'2026-10-27T02:00:00Z',deliveryStatus:'UNKNOWN',pollStatus:'NOT_POLLED'});
+});
 test('Firebase configuration is opt-in at build time',()=>{
  const config=require('../app.config');const original=process.env.GOOGLE_SERVICES_JSON;
  try {delete process.env.GOOGLE_SERVICES_JSON;assert.equal(config({config:{android:{package:'com.yuilyoung.subwayalert'}}}).android.googleServicesFile,undefined);
@@ -114,6 +119,24 @@ test('confirmed registration submits to its original origin after notification p
  assert.equal(calls,1);assert.equal(result.fcmToken,'native-token');assert.equal(result.created.server,'https://old.example');
 });
 
+test('a sample that expires during the permission prompt does not request a push token',async()=>{
+ const {startConfirmedMonitor}=require('../src/monitorApi');
+ const confirmed={server:'https://old.example',accessToken:KEY};
+ const observedAt=Date.parse(train.observedAt);
+ let time=observedAt+59000,tokens=0,requests=0;
+ const getToken=async check=>{
+  time=observedAt+61000;
+  check();
+  tokens++;
+  return 'native-token';
+ };
+ await assert.rejects(()=>startConfirmedMonitor(confirmed,()=>confirmed,
+  {train,previousStation:'선릉',destinationStation:'삼성'},getToken,false,
+  async()=>{requests++;},()=>time),/다시 선택/);
+ assert.equal(tokens,0);
+ assert.equal(requests,0);
+});
+
 
 test('registration rejects mismatched identity, unknown states and malformed expiry without hiding a conflict',async()=>{
  const options={...identity,train,previousStation:'선릉',destinationStation:'삼성',fcmToken:'native-token',accessToken:KEY};
@@ -139,4 +162,9 @@ test('registration rejects invalid client identities and oversize train identifi
  const options={...identity,train,previousStation:'선릉',destinationStation:'삼성',fcmToken:'native',accessToken:KEY};
  for(const override of [{id:ID.toUpperCase()},{id:'c9ee7169-01cf-1e7e-bc6b-cbd706b3f362'},{sessionToken:SECRET.toUpperCase()},{sessionToken:'ab'.repeat(31)},{train:{...train,trainId:'x'.repeat(65)}}])await assert.rejects(()=>startMonitor('https://example.com',{...options,...override},false,fetch,now));
  assert.equal(calls,0);
+});
+test('station spelling must not disguise the same origin and destination',()=>{
+ for(const pair of [['선릉','선릉역'],['선릉 역','선릉'],['교대','교대(법원·검찰청)역'],['220','선릉']])
+  assert.throws(()=>validateSelection(train,pair[0],pair[1],now),/서로 다른/);
+ assert.doesNotThrow(()=>validateSelection(train,'선릉역','삼성역',now));
 });

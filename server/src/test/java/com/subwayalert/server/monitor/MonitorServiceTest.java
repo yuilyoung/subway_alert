@@ -18,7 +18,7 @@ class MonitorServiceTest {
  static final class Gateway implements NotificationGateway {
   AtomicInteger calls=new AtomicInteger(); Result result=Result.ACCEPTED;
   public boolean available(){return result!=Result.UNAVAILABLE;}
-  public Result send(String token,String previous,String destination,String mode){assertEquals("TEST",mode);calls.incrementAndGet();return result;}
+  public Result send(String token,String previous,String destination,String mode,long ttlMillis){assertEquals("TEST",mode);calls.incrementAndGet();return result;}
  }
  private static MonitorService.StartRequest request(){return new MonitorService.StartRequest("2","0202","INNER","선릉","삼성","token-123","TEST");}
  private static SeoulTrainProvider.Train train(Instant at,String id){return new SeoulTrainProvider.Train("2","선릉",id,"INNER","DEPARTED",at,false,true);}
@@ -66,13 +66,13 @@ class MonitorServiceTest {
  }
  @Test void delayedSendDoesNotAllowAStaleEventToNotifyAnotherSession(){
   FakeClock clock=new FakeClock();AtomicInteger calls=new AtomicInteger();
-  NotificationGateway g=new NotificationGateway(){public boolean available(){return true;}public Result send(String token,String p,String d,String mode){calls.incrementAndGet();clock.advance(61);return Result.ACCEPTED;}};
+  NotificationGateway g=new NotificationGateway(){public boolean available(){return true;}public Result send(String token,String p,String d,String mode,long ttlMillis){calls.incrementAndGet();clock.advance(61);return Result.ACCEPTED;}};
   MonitorService s=new MonitorService(g,clock,600);s.start(request());s.start(request());clock.advance(1);
   var event=sample(train(clock.instant(),"0202"));s.process(event);assertEquals(1,calls.get());
  }
  @Test void cancelDoesNotBlockWhilePushNetworkIsInFlight() throws Exception {
   FakeClock clock=new FakeClock();CountDownLatch entered=new CountDownLatch(1),release=new CountDownLatch(1);
-  NotificationGateway g=new NotificationGateway(){public boolean available(){return true;}public Result send(String token,String p,String d,String mode){entered.countDown();try{release.await(5,TimeUnit.SECONDS);}catch(InterruptedException e){Thread.currentThread().interrupt();}return Result.ACCEPTED;}};
+  NotificationGateway g=new NotificationGateway(){public boolean available(){return true;}public Result send(String token,String p,String d,String mode,long ttlMillis){entered.countDown();try{release.await(5,TimeUnit.SECONDS);}catch(InterruptedException e){Thread.currentThread().interrupt();}return Result.ACCEPTED;}};
   MonitorService s=new MonitorService(g,clock,600);var a=s.start(request());clock.advance(1);
   ExecutorService ex=Executors.newFixedThreadPool(2);
   try{var delivery=ex.submit(()->s.process(sample(train(clock.instant(),"0202"))));assertTrue(entered.await(3,TimeUnit.SECONDS));

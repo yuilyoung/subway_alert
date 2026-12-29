@@ -2,99 +2,267 @@ name: CI
 
 on:
   push:
+    branches: [main]
   pull_request:
   workflow_dispatch:
     inputs:
       firebase_android:
-        description: Include Firebase Android client configuration in the internal test APK
+        description: Validate an additional Firebase Android build on main without uploading it
         type: boolean
         default: false
 
 permissions:
   contents: read
 
+defaults:
+  run:
+    shell: bash
+
 jobs:
-  mobile-domain-and-data:
-    name: Mobile domain and sample data
+  quality:
+    name: Static analysis and workflow policy
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Verify repository, workflow, ref and checked out commit
+        run: python3 ci/control.py source
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: '24'
-      - name: Install mobile dependencies
+          package-manager-cache: false
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.12'
+      - name: Install locked analysis tools
+        run: bash ci/quality/install.sh
+      - name: Analyze language and workflow sources and exercise the gates
+        run: |
+          mkdir deliver
+          bash ci/quality/check.sh 2>&1 | tee deliver/quality.log
+          python3 -m unittest discover -s ci -v 2>&1 | tee -a deliver/quality.log
+          python3 -m unittest discover -s deploy -p test_ci_bundle.py -v 2>&1 | tee -a deliver/quality.log
+          python3 -IBS deploy/preflight.py | tee -a deliver/quality.log
+      - name: Seal exact file set and SHA-256 manifest
+        run: python3 ci/control.py seal quality deliver
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: proof-quality-${{ github.run_id }}-${{ github.run_attempt }}
+          path: deliver/
+          retention-days: 14
+          if-no-files-found: error
+
+  mobile-domain-and-data:
+    name: Mobile domain, React screen and sample data
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Verify repository, workflow, ref and checked out commit
+        run: python3 ci/control.py source
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Install locked app and isolated render dependencies
+        run: |
+          npm ci --prefix mobile
+          npm ci --prefix ci/mobile --ignore-scripts
+      - name: Exercise App.js with synthetic observations
+        run: |
+          mkdir deliver
+          npm test --prefix mobile 2>&1 | tee deliver/mobile.log
+          node ci/mobile/board.cjs . | tee -a deliver/mobile.log
+          node --test deploy/cloud-pilot/sample-worker.test.mjs | tee -a deliver/mobile.log
+          python3 -m unittest discover -s data/tests -v 2>&1 | tee deliver/data.log
+      - name: Export Android JS without a remote build
         working-directory: mobile
-        run: npm ci
-      - name: Mobile domain tests
-        working-directory: mobile
-        run: npm test
-      - name: Bundle Android JavaScript
-        working-directory: mobile
-        run: npx expo export --platform android
-      - name: Sample station data tests
-        run: python3 -m unittest discover -s data/tests -v
+        run: |
+          npx --no-install expo export --platform android
+          tar -czf ../deliver/android-js.tar.gz -C dist .
+      - name: Seal exact file set and SHA-256 manifest
+        run: python3 ci/control.py seal mobile deliver
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: proof-mobile-${{ github.run_id }}-${{ github.run_attempt }}
+          path: deliver/
+          retention-days: 14
+          if-no-files-found: error
 
   server:
     name: Server build and tests
     runs-on: ubuntu-latest
+    timeout-minutes: 25
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Verify repository, workflow, ref and checked out commit
+        run: python3 ci/control.py source
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
         with:
           distribution: temurin
           java-version: '17'
-          cache: maven
-      - name: Build and test server
-        working-directory: server
-        run: mvn --batch-mode --no-transfer-progress verify
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: '24'
-      - name: Smoke test packaged API and mobile registration recovery
-        run: python3 deploy/smoke_api_access.py --mobile-client --jar server/target/subway-alert-server-0.1.0.jar
-      - name: Run standalone tracking engine tests
+          package-manager-cache: false
+      - name: Compile, test and package once
+        run: |
+          mkdir deliver
+          mvn --batch-mode --no-transfer-progress -f server/pom.xml verify
+          cp server/target/subway-alert-server-0.1.0.jar deliver/server.jar
+          grep -h '^Tests run:' server/target/surefire-reports/*.txt >deliver/server.log
+      - name: Packaged API and mobile registration recovery
+        run: python3 deploy/smoke_api_access.py --mobile-client --jar deliver/server.jar | tee -a deliver/server.log
+      - name: Standalone tracking engine
         working-directory: server
         run: |
-          mkdir -p /tmp/subway-server-test
-          javac -d /tmp/subway-server-test \
+          mkdir -p "$RUNNER_TEMP/engine"
+          javac -d "$RUNNER_TEMP/engine" \
             src/main/java/com/subwayalert/server/domain/TrackingEngine.java \
             src/test/java/com/subwayalert/server/domain/TrackingEngineTest.java
-          java -cp /tmp/subway-server-test com.subwayalert.server.domain.TrackingEngineTest
+          java -cp "$RUNNER_TEMP/engine" com.subwayalert.server.domain.TrackingEngineTest | tee -a ../deliver/server.log
+      - name: Seal exact file set and SHA-256 manifest
+        run: python3 ci/control.py seal server deliver
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: proof-server-${{ github.run_id }}-${{ github.run_attempt }}
+          path: deliver/
+          retention-days: 14
+          if-no-files-found: error
+
+  postgres-durability:
+    needs: server
+    name: Real PostgreSQL durable receipt integration
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_DB: subway_alert_test
+          POSTGRES_USER: subway_alert_test
+          # Disposable isolated CI service only; never a deployment credential.
+          POSTGRES_PASSWORD: durable-ci-test-only
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd "pg_isready -U subway_alert_test -d subway_alert_test"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Verify repository, workflow, ref and checked out commit
+        run: python3 ci/control.py source
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: proof-server-${{ github.run_id }}-${{ github.run_attempt }}
+          path: verified
+      - name: Check tested JAR from this exact run
+        run: python3 ci/control.py verify server verified
+      - name: Install PostgreSQL client
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends postgresql-client
+      - name: Verify real receipt durability and storage outage behavior
+        env:
+          TEST_POSTGRES_PORT: ${{ job.services.postgres.ports['5432'] }}
+        # Construct the URL inside the process: Actions otherwise prints step
+        # environment values. Mask it before launching any child process.
+        run: |
+          mkdir deliver
+          python3 - <<'PY' | tee deliver/postgres.log
+          import os
+          import subprocess
+          import sys
+          environment = dict(os.environ)
+          environment.update(
+              SUBWAY_POSTGRES_TEST_ONLY='1',
+              MONITOR_DB_URL='jdbc:postgresql://' + '127.0.0.1:' + os.environ['TEST_POSTGRES_PORT'] + '/subway_alert_test',
+              MONITOR_DB_USER='subway_alert_test',
+              MONITOR_DB_PASSWORD='durable-ci-test-only',
+          )
+          for name in ('MONITOR_DB_URL', 'MONITOR_DB_PASSWORD'):
+              print('::add-mask::' + environment[name], flush=True)
+          raise SystemExit(subprocess.run([
+              sys.executable, 'deploy/smoke_postgres.py', '--jar',
+              'verified/server.jar',
+          ], env=environment, check=False).returncode)
+          PY
+      - name: Seal exact file set and SHA-256 manifest
+        run: python3 ci/control.py seal postgres deliver
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: proof-postgres-${{ github.run_id }}-${{ github.run_attempt }}
+          path: deliver/
+          retention-days: 14
+          if-no-files-found: error
 
   docker-backend:
-    name: ${{ matrix.job_name }}
+    name: Docker backend CI (${{ matrix.arch }})
+    needs: server
     strategy:
       fail-fast: false
       matrix:
         include:
           - runner: ubuntu-latest
-            job_name: Docker backend runtime and API checks
-            artifact: backend-docker-smoke
+            arch: amd64
           - runner: ubuntu-24.04-arm
-            job_name: Docker backend runtime and API checks (arm64)
-            artifact: backend-docker-smoke-arm64
+            arch: arm64
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 25
+    timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
-      - name: Verify Docker tools
-        run: |
-          docker version --format '{{.Server.Version}}'
-          docker compose version --short
-          python3 --version
-      - name: Build and test the isolated backend container
-        run: python3 deploy/smoke_compose.py --report artifacts/docker-smoke.json
-      - name: Verify draft schema ownership and slot constraints in PostgreSQL
-        if: matrix.runner == 'ubuntu-latest'
-        run: python3 supabase/tests/test_schema.py -v
-      - name: Upload Docker runtime result
-        if: always()
-        uses: actions/upload-artifact@v4
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
-          name: ${{ matrix.artifact }}-${{ github.run_number }}
+          persist-credentials: false
+      - name: Verify repository, workflow, ref and checked out commit
+        run: python3 ci/control.py source
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: proof-server-${{ github.run_id }}-${{ github.run_attempt }}
+          path: verified
+      - name: Check tested JAR from this exact run
+        run: python3 ci/control.py verify server verified
+      - name: Exercise existing Compose defaults on each platform
+        run: python3 deploy/smoke_compose.py --report artifacts/docker-smoke.json
+      - name: Verify schema ownership in disposable PostgreSQL
+        if: matrix.arch == 'amd64'
+        run: python3 supabase/tests/test_schema.py -v
+      - name: Upload Compose report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: backend-docker-smoke-${{ matrix.arch }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: artifacts/docker-smoke.json
-          if-no-files-found: error
           retention-days: 14
+          if-no-files-found: error
+      - name: Package tested JAR in a local runtime image without publishing
+        run: >-
+          python3 deploy/ci_bundle.py build --jar verified/server.jar --bundle candidate
+          --sha "$GITHUB_SHA" --run "$GITHUB_RUN_ID" --attempt "$GITHUB_RUN_ATTEMPT" --arch "${{ matrix.arch }}"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: image-${{ matrix.arch }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: candidate/
+          compression-level: 0
+          retention-days: 7
+          if-no-files-found: error
 
   android-test-apk:
     # A normal assembleDebug APK generally needs Metro. Build the release
@@ -102,31 +270,27 @@ jobs:
     # This is an internal test artifact, never a Google Play release.
     name: Standalone Android test APK (ARM64, debug signed)
     runs-on: ubuntu-latest
-    timeout-minutes: 40
-    env:
-      APK_NAME: ${{ github.event_name == 'workflow_dispatch' && inputs.firebase_android && 'subway-alert-firebase-test-arm64' || 'subway-alert-test-arm64' }}
+    timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Verify repository, workflow, ref and checked out commit
+        run: python3 ci/control.py source
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: '24'
-      - uses: actions/setup-java@v4
+          package-manager-cache: false
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
         with:
           distribution: temurin
           java-version: '17'
       - name: Install mobile dependencies
         working-directory: mobile
         run: npm ci
-      - name: Prepare Firebase Android client configuration
-        if: github.event_name == 'workflow_dispatch' && inputs.firebase_android
-        env:
-          FIREBASE_ANDROID_CONFIG_BASE64: ${{ secrets.FIREBASE_ANDROID_CONFIG_BASE64 }}
-        run: |
-          python3 deploy/prepare_android_firebase.py "$RUNNER_TEMP/subway-android-google-services.json"
-          echo "GOOGLE_SERVICES_JSON=$RUNNER_TEMP/subway-android-google-services.json" >> "$GITHUB_ENV"
       - name: Generate Android project
         working-directory: mobile
-        run: npx expo prebuild --no-install --platform android
+        run: npx --no-install expo prebuild --no-install --platform android
       - name: Build standalone test APK
         working-directory: mobile/android
         run: ./gradlew :app:assembleRelease --no-daemon --max-workers=2 -PreactNativeArchitectures=arm64-v8a
@@ -134,45 +298,143 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          mkdir -p artifacts
-          apk="artifacts/$APK_NAME.apk"
+          mkdir deliver
+          apk="deliver/internal.apk"
           cp mobile/android/app/build/outputs/apk/release/app-release.apk "$apk"
-          python3 - "$apk" <<'PYTHON'
-          import os, re, subprocess, sys, zipfile
-          path = sys.argv[1]
-          with zipfile.ZipFile(path) as apk:
-              assert apk.testzip() is None, 'APK archive is corrupt'
-              assert apk.getinfo('assets/index.android.bundle').file_size > 0, 'JavaScript bundle is missing'
-          aapt2 = os.path.join(os.environ['ANDROID_HOME'], 'build-tools', '36.0.0', 'aapt2')
-          listing = subprocess.check_output([aapt2, 'dump', 'resources', '--no-values', path], text=True)
-          names = set(re.findall(r'^\s*resource\s+0x[0-9a-fA-F]+\s+string/([A-Za-z0-9_]+)\b', listing, re.M))
-          expected = {'google_app_id', 'gcm_defaultSenderId', 'google_api_key', 'project_id'}
-          configured = os.environ['APK_NAME'] == 'subway-alert-firebase-test-arm64'
-          if not names or (configured and not expected <= names) or (not configured and 'google_app_id' in names):
-              sys.exit('Packaged Firebase Android resources do not match the selected APK mode.')
-          PYTHON
-          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --verbose "$apk"
-          sha256sum "$apk" > artifacts/SHA256SUMS.txt
-          cat > artifacts/TEST-BUILD.txt <<'EOF'
+          python3 ci/check_apk.py "$apk" plain
+          (cd deliver && sha256sum internal.apk > SHA256SUMS.txt)
+          cat > deliver/TEST-BUILD.txt <<'EOF'
           Internal test APK for ARM64 Android 7.0+, with embedded JavaScript.
           Expo's generated Android Debug key signs this release variant for internal testing only.
           Actual subway alighting alerts remain disabled. Sample/test features are unreliable travel guidance.
+          No Firebase client configuration. Manual Firebase builds are verified on-runner only.
           EOF
-          if [[ "$APK_NAME" == "subway-alert-firebase-test-arm64" ]]; then
-            echo "Includes Firebase Android client configuration for device FCM tests. Delivery requires a configured backend and physical device." >> artifacts/TEST-BUILD.txt
-          else
-            echo "Firebase Android client configuration is absent. Use the Firebase-enabled test APK for device FCM tests." >> artifacts/TEST-BUILD.txt
-          fi
+      # The ordinary APK is already copied. Never put a configured APK inside deliver/.
+      - name: Prepare Firebase Android client configuration
+        if: github.event_name == 'workflow_dispatch' && inputs.firebase_android && github.ref == 'refs/heads/main'
+        env:
+          FIREBASE_ANDROID_CONFIG_BASE64: ${{ secrets.FIREBASE_ANDROID_CONFIG_BASE64 }}
+        run: python3 deploy/prepare_android_firebase.py "$RUNNER_TEMP/subway-android-google-services.json"
+      - name: Validate optional Firebase build without publishing
+        if: github.event_name == 'workflow_dispatch' && inputs.firebase_android && github.ref == 'refs/heads/main'
+        working-directory: mobile
+        run: |
+          GOOGLE_SERVICES_JSON="$RUNNER_TEMP/subway-android-google-services.json" npx --no-install expo prebuild --clean --no-install --platform android
+          (cd android && ./gradlew :app:assembleRelease --no-daemon --max-workers=2 -PreactNativeArchitectures=arm64-v8a)
+          python3 ../ci/check_apk.py android/app/build/outputs/apk/release/app-release.apk firebase
       - name: Remove staged Firebase client files
         if: always() && github.event_name == 'workflow_dispatch' && inputs.firebase_android
         run: rm -f "$RUNNER_TEMP/subway-android-google-services.json" mobile/android/app/google-services.json
-      - name: Upload internal test APK
-        uses: actions/upload-artifact@v4
+      - name: Seal exact file set and SHA-256 manifest
+        run: |
+          python3 ci/check_apk.py deliver/internal.apk plain
+          (cd deliver && sha256sum -c SHA256SUMS.txt)
+          python3 ci/control.py seal apk deliver
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: ${{ env.APK_NAME }}-${{ github.run_number }}
-          path: |
-            artifacts/${{ env.APK_NAME }}.apk
-            artifacts/SHA256SUMS.txt
-            artifacts/TEST-BUILD.txt
-          if-no-files-found: error
+          name: proof-apk-${{ github.run_id }}-${{ github.run_attempt }}
+          path: deliver/
           retention-days: 14
+          if-no-files-found: error
+
+  staging:
+    name: Isolated artifact QA (${{ matrix.arch }})
+    needs: [quality, mobile-domain-and-data, server, postgres-durability, docker-backend, android-test-apk]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-latest
+            arch: amd64
+          - runner: ubuntu-24.04-arm
+            arch: arm64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Verify repository, workflow, ref and checked out commit
+        run: python3 ci/control.py source
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: proof-server-${{ github.run_id }}-${{ github.run_attempt }}
+          path: verified
+      - name: Check tested JAR from this exact run
+        run: python3 ci/control.py verify server verified
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: image-${{ matrix.arch }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: candidate
+      - name: Verify then load this exact image and rehearse rollback offline
+        run: |
+          mkdir deliver
+          python3 deploy/ci_bundle.py qa --jar verified/server.jar --bundle candidate \
+            --sha "$GITHUB_SHA" --run "$GITHUB_RUN_ID" --attempt "$GITHUB_RUN_ATTEMPT" \
+            --arch "${{ matrix.arch }}" | tee deliver/qa.json
+      - name: Seal exact file set and SHA-256 manifest
+        run: python3 ci/control.py seal qa-${{ matrix.arch }} deliver
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: proof-qa-${{ matrix.arch }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: deliver/
+          retention-days: 14
+          if-no-files-found: error
+
+  gate:
+    name: Required CI and artifact QA
+    needs: [quality, mobile-domain-and-data, server, postgres-durability, docker-backend, android-test-apk, staging]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Fail on cancellation or incomplete dependencies
+        if: cancelled() || contains(needs.*.result, 'failure') || contains(needs.*.result, 'skipped') || contains(needs.*.result, 'cancelled')
+        run: exit 1
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Verify repository, workflow, ref and checked out commit
+        run: python3 ci/control.py source
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          pattern: proof-*-${{ github.run_id }}-${{ github.run_attempt }}
+          path: proofs
+      - name: Require all results, platform proofs, file digests and source identity
+        env:
+          NEEDS_JSON: ${{ toJSON(needs) }}
+        run: |
+          python3 ci/control.py gate
+          sha256sum index.json > index.sha256
+          cat index.sha256 >> "$GITHUB_STEP_SUMMARY"
+          if [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF" == refs/heads/main ]]; then
+            echo "Review requested for $GITHUB_SHA. Promotion is disabled. See docs/ci-release.md." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "Test run only. No release request." >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: qa-index-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            index.json
+            index.sha256
+          retention-days: 14
+          if-no-files-found: error
+
+  # Intentionally unreachable. Do not activate by flipping a variable or dispatch.
+  # No production target, credentials, reviewer or supported approval plan confirmed.
+  production:
+    name: Production disabled pending protected environment and owner approval
+    needs: gate
+    if: false && github.repository == 'yuilyoung/subway_alert' && github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.gate.result == 'success'
+    permissions: {}
+    environment: production
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Refuse promotion until the reviewed adapter is implemented
+        run: exit 1

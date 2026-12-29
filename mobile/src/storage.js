@@ -30,9 +30,11 @@ function createStorage(storage){
  async function readProgress(id){return readJson(progressKey(id))}
  async function writeProgress(id,p){await storage.setItem(progressKey(id),JSON.stringify(p))}
  async function readState(){
-  const config=withEnabledCommute(await readConfig());
-  if(config.active?.id && (await readProgress(config.active.id)).completed)config.active=null;
-  return config;
+  const config=withEnabledCommute(await readConfig()),id=config.active?.id;
+  if(!id)return config;
+  const progress=await readProgress(id),latest=withEnabledCommute(await readConfig());
+  if(latest.active?.id===id&&progress.completed)latest.active=null;
+  return latest;
  }
  return {readConfig,writeConfig,readProgress,writeProgress,readState};
 }
